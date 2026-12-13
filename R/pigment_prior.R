@@ -54,6 +54,12 @@
 #'   \code{widen_threshold}. The prior centre and width stay those of the
 #'   original bounds. The bounds used are returned as \code{bounds}.
 #' @param max_widen,widen_factor,widen_threshold Controls for \code{widen_bounds}.
+#' @param widen_sole_markers Allow the minimum of a class's only marker
+#'   pigment (e.g. Syn:Zea) to be lowered. FALSE by default: a very small
+#'   ratio for a sole marker lets the class act as almost pure chlorophyll a
+#'   and absorb noise in Tchla. In simulations based on \code{Sp} this tripled
+#'   the error in class fractions, while protecting sole markers kept almost
+#'   all of the benefit of widening when ratios truly lie outside the bounds.
 #' @param anneal_shifts Whether annealing searches a centre shift for every ratio
 #'   as well as the overall prior width. NULL (default): only with more than one
 #'   cluster; with a single cluster, shifting every centre overfits that cluster.
@@ -138,7 +144,7 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
                                level = 0.6827, uncertainty_method = c("laplace", "psis"),
                                abundance_noise = TRUE, hyper_draws = 200L,
                                widen_bounds = TRUE, max_widen = 2L, widen_factor = 2,
-                               widen_threshold = 2, anneal_shifts = NULL,
+                               widen_threshold = 2, widen_sole_markers = FALSE, anneal_shifts = NULL,
                                anneal_subsample = 300L, cores = 1L, sigma2 = NULL,
                                curvature = c("gauss_newton", "hessian"), class_groups = NULL,
                                correlation = TRUE, prior_sd = NULL, .transform = NULL) {
@@ -627,6 +633,11 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
     tol <- 1e-6 * (hi - lo)
     at_lo <- apply(thetas <= rep(lo + tol, each = nrow(thetas)), 2L, any)
     at_hi <- apply(thetas >= rep(hi - tol, each = nrow(thetas)), 2L, any)
+    # A class with a single marker pigment is never given a lower minimum for
+    # it: a very small marker ratio turns the class into a near-pure
+    # chlorophyll a class that absorbs noise in Tchla (e.g. Syn:Zea,
+    # Cryptophytes:Allo).
+    if (!widen_sole_markers) at_lo[tabulate(k_free, k)[k_free] == 1L] <- FALSE
     if (!any(at_lo | at_hi)) break
     lo[at_lo] <- lo[at_lo] - log(widen_factor)
     hi[at_hi] <- hi[at_hi] + log(widen_factor)

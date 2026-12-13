@@ -360,3 +360,19 @@ def test_clusters_duplicates_correlation_prior_sd():
                                 identifiability_threshold=np.inf)
     sd = ps["prior"]["sd_log"]
     assert abs(sd.loc["Haptophytes", "X19hex"] - 0.2) < 1e-12 and sd.loc["Haptophytes", "Fuco"] > 0.2
+
+
+def test_sole_marker_not_widened():
+    rng = np.random.default_rng(21)
+    F = pd.DataFrame([[.4, 0, .3, 1], [0, .05, 0, 1]], index=["A", "B"], columns=["p", "q", "r", "Tchla"])
+    b = pd.DataFrame({"k": ["A", "A", "B", "A", "B"], "p": ["p", "r", "q", "Tchla", "Tchla"],
+                      "l": [.1, .1, .2, 1, 1], "u": [1, 1, 1, 1, 1]})
+    S = pd.DataFrame(rng.gamma(1, size=(40, 2)) @ F.to_numpy() * np.exp(rng.normal(0, .03, (40, 4))),
+                     columns=F.columns)
+    pattern = (F > 0).astype(float)
+    f0 = pc.fit_pigments_prior(S, pattern, b, niter=10)
+    f1 = pc.fit_pigments_prior(S, pattern, b, niter=10, widen_sole_markers=True)
+    r0 = f0["bounds"][f0["bounds"]["class"] == "B"].iloc[0]
+    r1 = f1["bounds"][f1["bounds"]["class"] == "B"].iloc[0]
+    assert r0["min_used"] == r0["min"] and r0["widened"] == 0
+    assert r1["min_used"] < r1["min"] and r1["widened"] > 0

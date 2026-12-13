@@ -1,3 +1,16 @@
+# phytoclass 3.0.0.9003 (development)
+
+* Bound widening no longer lowers the minimum of a class's only marker pigment
+  (`widen_sole_markers = FALSE`, new default; e.g. Syn:Zea, Cryptophytes:Allo,
+  Diatoms-2:Fuco). A very small sole-marker ratio lets the class act as almost
+  pure chlorophyll a and absorb noise in Tchla. In 12 simulations based on
+  `Sp` (5% noise) this raised the error in class fractions from 1.7 to 4.0
+  points; with the protection it is 1.7, the same as without widening. With a
+  quarter of the true ratios outside their bounds, protection keeps nearly all
+  of the benefit of widening (3.3 points, against 3.1 unprotected and 6.6
+  without widening). Results for `Sm` and `Sp` are unchanged (no bound is
+  widened in either).
+
 # phytoclass 3.0.0.9002 (development)
 
 * `trade_limits()` now finds the full feasible range of each transfer, in both

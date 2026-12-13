@@ -199,6 +199,28 @@ Intervals for large groups remain too narrow, most when ratios vary between
 samples, which the model does not represent; intervals for small groups are
 too wide.
 
+## Widening and single-marker classes (3.0.0.9003)
+Lowering the minimum of a class's only marker pigment lets the class take
+chlorophyll a with almost none of its marker, so it absorbs noise in Tchla. In
+simulations based on `Sp`, widening pushed Syn:Zea and Cryptophytes:Allo to a
+quarter of their minimums in 3 of 6 datasets; Syn then took 13 to 15% of Tchla
+(true 0.4%) and diatoms lost up to 21 points, while the fit to the data was 3
+times better than at the true ratios. Widening therefore never lowers a sole
+marker's minimum unless `widen_sole_markers = TRUE`.
+
+| Mean error in class fractions (points of Tchla) | Widening off | Widening, sole markers allowed | Widening, sole markers protected (default) |
+| --- | --- | --- | --- |
+| True ratios inside the bounds (8 datasets) | 1.53 | 1.56 | 1.56 |
+| A quarter of true ratios outside (8 datasets) | 6.63 | 3.09 | 3.27 |
+| Based on `Sp` (12 datasets) | 1.72 | 4.04 | 1.72 |
+
+A smaller form of the same bias remains inside the default bounds: a class that
+is nearly absent can only be overestimated, so it tends to take a little
+chlorophyll a from the others. In the `Sp`-based simulations Syn averaged 2.2
+points too high and the diatom plus haptophyte sum about 3 points too low, more
+than its interval allows (36% coverage of nominal 68% intervals for the sum).
+The intervals describe noise and the trade between classes, not this bias.
+
 ## Weights (`weighting`)
 `"bounded"` (default) uses inverse-mean weights with Tchla at `tchla_weight`
 (default 1, as in `simulated_annealing_old()`). `"estimate"` sets each pigment's weight to the inverse of its

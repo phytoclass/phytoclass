@@ -34,6 +34,7 @@ fit_pigments_prior(
   max_widen = 2L,
   widen_factor = 2,
   widen_threshold = 2,
+  widen_sole_markers = FALSE,
   anneal_shifts = NULL,
   anneal_subsample = 300L,
   cores = 1L,
@@ -155,6 +156,13 @@ only if the log marginal likelihood rises by at least
 original bounds. The bounds used are returned as \code{bounds}.}
 
 \item{max_widen, widen_factor, widen_threshold}{Controls for \code{widen_bounds}.}
+
+\item{widen_sole_markers}{Allow the minimum of a class's only marker
+pigment (e.g. Syn:Zea) to be lowered. FALSE by default: a very small
+ratio for a sole marker lets the class act as almost pure chlorophyll a
+and absorb noise in Tchla. In simulations based on \code{Sp} this tripled
+the error in class fractions, while protecting sole markers kept almost
+all of the benefit of widening when ratios truly lie outside the bounds.}
 
 \item{anneal_shifts}{Whether annealing searches a centre shift for every ratio
 as well as the overall prior width. NULL (default): only with more than one

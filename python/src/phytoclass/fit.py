@@ -131,6 +131,7 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
                        dtype="float64", uncertainty=False, ndraws=1000, level=0.6827,
                        uncertainty_method="laplace", abundance_noise=True, hyper_draws=200,
                        widen_bounds=True, max_widen=2, widen_factor=2.0, widen_threshold=2.0,
+                       widen_sole_markers=False,
                        anneal_shifts=None, anneal_subsample=300, sigma2=None,
                        curvature="gauss_newton", class_groups=None, correlation=True,
                        prior_sd=None, _transform=None):
@@ -144,6 +145,8 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
     upper, mean and sd of every class abundance, ``correlation``, ``groups``
     for ``class_groups``, ``ratio_only``, with diagnostics) and ``precision``.
     ``curvature`` is ``"gauss_newton"`` (default) or ``"hessian"``.
+    ``widen_sole_markers=False`` (default) never lowers the minimum of a
+    class's only marker pigment when widening bounds.
     ``correlation=False`` skips ``uncertainty["correlation"]`` (the mean over
     samples of the correlation between classes across draws). ``prior_sd``
     (classes by pigments, or an ``sd_log`` column in the bounds table) sets
@@ -541,6 +544,10 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
         thetas = np.array([u["theta"] for u in best[2]])
         tol = 1e-6 * (hi - lo)
         at_lo = np.any(thetas <= lo + tol, axis=0)
+        # Never lower the minimum of a class's only marker pigment: it would
+        # let the class act as almost pure chlorophyll a and absorb Tchla noise.
+        if not widen_sole_markers:
+            at_lo = at_lo & (np.bincount(k_free, minlength=k)[k_free] != 1)
         at_hi = np.any(thetas >= hi - tol, axis=0)
         if not np.any(at_lo | at_hi):
             break

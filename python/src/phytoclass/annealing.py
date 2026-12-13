@@ -20,7 +20,7 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                             weight_upper_bound=30, tchla_weight=1, weighting="bounded",
                             weight_prior_n=5, method="varpro", uncertainty=False, ndraws=1000,
                             level=0.6827, uncertainty_method="laplace", abundance_noise=True,
-                            hyper_draws=200, widen_bounds=True, max_widen=2, widen_factor=2.0, widen_threshold=2.0, anneal_subsample=300,
+                            hyper_draws=200, widen_bounds=True, max_widen=2, widen_factor=2.0, widen_threshold=2.0, widen_sole_markers=False, anneal_subsample=300,
                             verbose=True, seed=1, total_includes_dv=True, plot=True,
                             curvature="gauss_newton", class_groups=None,
                             identifiability_threshold=10.0, correlation=True, prior_sd=None):
@@ -80,6 +80,7 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                              ndraws=ndraws, level=level, uncertainty_method=uncertainty_method,
                              abundance_noise=abundance_noise, hyper_draws=hyper_draws,
                              widen_bounds=widen_bounds, max_widen=max_widen,
+                             widen_sole_markers=widen_sole_markers,
                              widen_factor=widen_factor, widen_threshold=widen_threshold,
                              anneal_subsample=anneal_subsample, curvature=curvature,
                              class_groups=class_groups, correlation=correlation,

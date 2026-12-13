@@ -320,3 +320,15 @@ withCallingHandlers(Matrix_checks(Sm, Fm), message = function(m) {
   msgs <<- c(msgs, conditionMessage(m)); invokeRestart("muffleMessage") })
 rare <- msgs[grepl("less than 1%", msgs)]
 stopifnot(length(rare) <= 1L, !any(grepl("Tchla", rare)))
+
+# 3.0.0.9003: the minimum of a class's only marker pigment is not lowered by
+# default (it would let the class absorb Tchla); widen_sole_markers = TRUE
+# restores it.
+set.seed(21)
+Fq <- rbind(A = c(p = .4, q = 0, r = .3, Tchla = 1), B = c(0, .05, 0, 1))
+bq <- data.frame(k = c("A","A","B","A","B"), p = c("p","r","q","Tchla","Tchla"), l = c(.1,.1,.2,1,1), u = c(1,1,1,1,1))
+Sq <- as.data.frame(matrix(rgamma(80, 1), 40) %*% Fq * exp(matrix(rnorm(160, 0, .03), 40)))
+fq0 <- fit_pigments_prior(Sq, (Fq > 0) * 1, bq, niter = 10)
+fq1 <- fit_pigments_prior(Sq, (Fq > 0) * 1, bq, niter = 10, widen_sole_markers = TRUE)
+b0 <- fq0$bounds[fq0$bounds$class == "B", ]; b1 <- fq1$bounds[fq1$bounds$class == "B", ]
+stopifnot(b0$min_used == b0$min, b0$widened == 0L, b0$at_bound, b1$min_used < b1$min, b1$widened > 0L)

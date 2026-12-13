@@ -28,6 +28,7 @@ simulated_annealing(
   widen_bounds = TRUE,
   max_widen = 2L,
   widen_factor = 2,
+  widen_sole_markers = FALSE,
   widen_threshold = 2,
   anneal_subsample = 300L,
   cores = 1L,
@@ -117,6 +118,13 @@ only if the log marginal likelihood rises by at least
 original bounds. The bounds used are returned as \code{bounds}.}
 
 \item{max_widen, widen_factor, widen_threshold}{Controls for \code{widen_bounds}.}
+
+\item{widen_sole_markers}{Allow the minimum of a class's only marker
+pigment (e.g. Syn:Zea) to be lowered. FALSE by default: a very small
+ratio for a sole marker lets the class act as almost pure chlorophyll a
+and absorb noise in Tchla. In simulations based on \code{Sp} this tripled
+the error in class fractions, while protecting sole markers kept almost
+all of the benefit of widening when ratios truly lie outside the bounds.}
 
 \item{anneal_subsample}{Clusters with more samples than this have their
 prior annealed, bounds widened and prior uncertainty assessed on a random
