@@ -93,6 +93,16 @@
 #'   within every draw, so its interval reflects the negative correlation
 #'   between classes that the pigments cannot separate (the interval of a sum
 #'   is usually much narrower than the sum of the intervals).
+#' @param correlation Return \code{uncertainty$correlation}, the mean over
+#'   samples of the correlation between class abundances across draws. Costs
+#'   about as much again as the draws for many classes; FALSE skips it (e.g.
+#'   for satellite data).
+#' @param prior_sd Optional matrix (classes by pigments, like \code{Fmat}) of
+#'   prior standard deviations on the log scale for individual ratios, e.g.
+#'   from independent culture or field data. If NULL, a column named
+#'   \code{sd_log} in the bounds table gives them where it holds a positive
+#'   value. Other ratios keep the default of one quarter of the log range of
+#'   their bounds. Annealing scales all widths by one common factor.
 #' @param .transform Internal: function(C, rows) applied to each draw's
 #'   abundances before the intervals are summarised. Used by
 #'   \code{simulated_annealing()} to scale abundances to Tchla; leave NULL.
@@ -106,7 +116,7 @@
 #'   \code{weights}, \code{method} and, with \code{uncertainty = TRUE},
 #'   \code{uncertainty}: lower, median and upper bounds, mean and sd of every
 #'   class abundance, with the PSIS diagnostic \code{k} and effective sample size
-#'   per cluster for \code{"psis"}, \code{correlation} (median over samples
+#'   per cluster for \code{"psis"}, \code{correlation} (mean over samples
 #'   of the correlation between class abundances across draws), \code{groups}
 #'   (summaries for \code{class_groups}) and \code{ratio_only} (summaries
 #'   without the abundance noise, from the same draws). \code{F interval} then
@@ -131,7 +141,7 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
                                widen_threshold = 2, anneal_shifts = NULL,
                                anneal_subsample = 300L, cores = 1L, sigma2 = NULL,
                                curvature = c("gauss_newton", "hessian"), class_groups = NULL,
-                               .transform = NULL) {
+                               correlation = TRUE, prior_sd = NULL, .transform = NULL) {
   check <- do_matrix_checks
   method <- match.arg(method)
   uncertainty_method <- match.arg(uncertainty_method)
@@ -205,6 +215,21 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
     use <- is.finite(given) & given > 0
     mid[use] <- pmin(pmax(log(given[use]), lo[use]), hi[use])
   }
+  if (is.null(prior_sd))
+    prior_sd <- table_column(if (is.null(user_defined_min_max)) phytoclass::min_max
+                             else user_defined_min_max, Fmat, free, "sd_log")
+  if (!is.null(prior_sd)) {
+    prior_sd <- as.matrix(prior_sd)
+    if (!all(dim(prior_sd) == dim(Fmat)) && !is.null(dimnames(prior_sd)) &&
+        all(rownames(Fmat) %in% rownames(prior_sd)) && all(colnames(Fmat) %in% colnames(prior_sd)))
+      prior_sd <- prior_sd[rownames(Fmat), colnames(Fmat), drop = FALSE]
+    if (!all(dim(prior_sd) == dim(Fmat)))
+      stop("prior_sd must have one row per class and one column per pigment, like Fmat.")
+    given <- prior_sd[free]
+    use <- is.finite(given) & given > 0
+    if (any(is.finite(given) & given < 0)) stop("prior_sd must be positive.")
+    s0[use] <- given[use]
+  }
   build <- function(theta) {
     F <- lower
     F[free] <- exp(theta)
@@ -267,7 +292,7 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
       list(rows = rows, main = row_summary(X, probs),
            ratio_only = if (abundance_noise) row_summary(X0, probs),
            groups = if (!is.null(G)) row_summary(G, probs),
-           cor = draw_correlation(X, nr, k))
+           cor = if (correlation) draw_correlation(X, nr, k))
     })
     fq <- if (ncol(theta)) row_summary(t(exp(theta)), probs) else NULL
     list(blocks = blocks, F_lower = fq$q[, 1], F_upper = fq$q[, 3], F_sd = fq$sd)
@@ -291,16 +316,22 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
     out <- empty(rownames(Fmat))
     ratio_only <- if (abundance_noise) empty(rownames(Fmat))
     grp <- if (length(groups_idx)) empty(names(groups_idx))
-    cors <- array(NA_real_, c(nrow(S), k, k))
+    cor_sum <- cor_n <- matrix(0, k, k)
     for (p in per) for (bl in p$blocks) {
       out <- fill(out, bl$main, bl$rows, k)
       if (abundance_noise) ratio_only <- fill(ratio_only, bl$ratio_only, bl$rows, k)
       if (!is.null(grp)) grp <- fill(grp, bl$groups, bl$rows, length(groups_idx))
-      cors[bl$rows, , ] <- bl$cor
+      if (correlation) {
+        cor_sum <- cor_sum + bl$cor$sum
+        cor_n <- cor_n + bl$cor$n
+      }
     }
-    correlation <- apply(cors, c(2L, 3L), stats::median, na.rm = TRUE)
-    dimnames(correlation) <- list(rownames(Fmat), rownames(Fmat))
-    c(out, list(correlation = correlation, groups = grp, ratio_only = ratio_only))
+    corr <- NULL
+    if (correlation) {
+      corr <- ifelse(cor_n > 0, cor_sum / pmax(cor_n, 1), NA_real_)
+      dimnames(corr) <- list(rownames(Fmat), rownames(Fmat))
+    }
+    c(out, list(correlation = corr, groups = grp, ratio_only = ratio_only))
   }
 
   if (m == 0L) {
@@ -369,9 +400,9 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
   }
   # Projected Gauss-Newton curvature: with each sample's active classes held
   # fixed, sum over samples of J' (I - P) J, where J is the derivative of the
-  # weighted fitted pigments with respect to the log ratios and P projects onto
-  # the active classes' weighted pigment profiles. Samples sharing an active
-  # set are summed together.
+  # weighted fitted pigments with respect to the log ratios and P = Q Q'
+  # projects onto the active classes' weighted pigment profiles (Q from an SVD).
+  # Samples sharing an active set are summed together.
   k_free <- (free - 1L) %% k + 1L
   p_free <- (free - 1L) %/% k + 1L
   gn_hessian <- function(u, theta) {
@@ -389,9 +420,13 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
       CC <- crossprod(C[r, k_free, drop = FALSE])
       T2 <- 0
       if (length(A)) {
-        DA <- design[, A, drop = FALSE]
-        B <- t(DA[p_free, , drop = FALSE] * a)
-        T2 <- crossprod(B, solve(crossprod(DA), B))
+        # Orthonormal basis of the active profiles by SVD, so that nearly
+        # dependent profiles do not make the projection unstable.
+        sv <- svd(design[, A, drop = FALSE], nv = 0L)
+        keep <- sv$d > max(dim(design)) * max(sv$d) * .Machine$double.eps
+        Q <- sv$u[, keep, drop = FALSE]
+        W <- t(Q[p_free, , drop = FALSE] * a)
+        T2 <- crossprod(W)
       }
       H <- H + (M1 - T2) * CC
     }
@@ -780,9 +815,14 @@ halton_point <- function(i, m) {
 }
 
 # Prior centre from an optional 'typical' column of the bounds table.
-typical_centre <- function(tab, Fmat, free) {
+typical_centre <- function(tab, Fmat, free) table_column(tab, Fmat, free, "typical")
+
+# A ratio matrix from an optional named column of the bounds table; zero
+# where the table gives no positive value. NULL if the column is absent or
+# empty for the free ratios.
+table_column <- function(tab, Fmat, free, name) {
   tab <- as.data.frame(tab)
-  col <- which(tolower(names(tab)) == "typical")
+  col <- which(tolower(names(tab)) == tolower(name))
   if (!length(col)) return(NULL)
   centre <- 0 * Fmat
   active <- which(Fmat > 0, arr.ind = TRUE)
@@ -793,7 +833,8 @@ typical_centre <- function(tab, Fmat, free) {
   }
   centre[!is.finite(centre)] <- 0
   if (!any(centre[free] > 0)) return(NULL)
-  # Entries without a typical value fall back to the bound midpoint.
+  # Entries without a value fall back to the default (bound midpoint, or a
+  # quarter of the log range for the width).
   attr(centre, "partial") <- TRUE
   centre
 }
@@ -880,6 +921,11 @@ class_group_index <- function(class_groups, classes) {
          "list(Combined = c(\"Diatoms-2\", \"Haptophytes\")).")
   idx <- lapply(names(class_groups), function(g) {
     want <- as.character(class_groups[[g]])
+    if (anyDuplicated(want)) {
+      warning("class_groups$", g, ": repeated classes counted once: ",
+              paste(unique(want[duplicated(want)]), collapse = ", "))
+      want <- unique(want)
+    }
     found <- match(want, classes)
     if (anyNA(found))
       warning("class_groups$", g, ": not in the fitted classes and ignored: ",
@@ -892,25 +938,27 @@ class_group_index <- function(class_groups, classes) {
   idx[!empty]
 }
 
-# Correlation between classes across draws, for each sample. X has one row per
-# (sample, class), samples varying fastest, and one column per draw.
+# Sum and count over samples of the correlation between classes across draws
+# (accumulated block by block, so memory does not grow with the number of
+# samples). X has one row per (sample, class), samples varying fastest, and
+# one column per draw.
 draw_correlation <- function(X, nr, k) {
   Xc <- X - rowMeans(X)
   norm <- sqrt(rowSums(Xc^2))
-  out <- array(NA_real_, c(nr, k, k))
+  total <- count <- matrix(0, k, k)
   for (a in seq_len(k)) {
     ia <- (a - 1L) * nr + seq_len(nr)
-    out[, a, a] <- ifelse(norm[ia] > 0, 1, NA_real_)
-    if (a == k) break
-    for (b in (a + 1L):k) {
+    for (b in a:k) {
       ib <- (b - 1L) * nr + seq_len(nr)
-      denom <- norm[ia] * norm[ib]
-      r <- ifelse(denom > 0, rowSums(Xc[ia, , drop = FALSE] * Xc[ib, , drop = FALSE]) / denom,
-                  NA_real_)
-      out[, a, b] <- out[, b, a] <- r
+      ok <- norm[ia] > 0 & norm[ib] > 0
+      if (!any(ok)) next
+      r <- rowSums(Xc[ia[ok], , drop = FALSE] * Xc[ib[ok], , drop = FALSE]) /
+        (norm[ia[ok]] * norm[ib[ok]])
+      total[a, b] <- total[b, a] <- sum(r)
+      count[a, b] <- count[b, a] <- sum(ok)
     }
   }
-  out
+  list(sum = total, n = count)
 }
 
 # Diagnostics of each cluster's posterior precision.

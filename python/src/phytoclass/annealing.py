@@ -23,7 +23,7 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                             hyper_draws=200, widen_bounds=True, max_widen=2, widen_factor=2.0, widen_threshold=2.0, anneal_subsample=300,
                             verbose=True, seed=1, total_includes_dv=True, plot=True,
                             curvature="gauss_newton", class_groups=None,
-                            identifiability_threshold=10.0):
+                            identifiability_threshold=10.0, correlation=True, prior_sd=None):
     """Drop-in alternative to phytoclass simulated_annealing().
 
     Port of the R function ``simulated_annealing_new()``. Samples are normalised
@@ -54,8 +54,9 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
 
     Also returned: ``precision`` (posterior precision diagnostics) and
     ``identifiability`` (the ``pairs`` table of ``trade_limits()``), with a
-    warning when a pair of classes can trade a median of at least
-    ``identifiability_threshold`` percent of Tchla without changing the fit.
+    warning when the feasible range of a transfer between two classes with an
+    identical fit spans a median of at least ``identifiability_threshold``
+    percent of Tchla in any cluster.
     ``class_groups`` (a dict of class names) adds ``Group abundances`` and,
     with ``uncertainty=True``, their lower, upper and sd computed within each
     draw.
@@ -81,7 +82,8 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                              widen_bounds=widen_bounds, max_widen=max_widen,
                              widen_factor=widen_factor, widen_threshold=widen_threshold,
                              anneal_subsample=anneal_subsample, curvature=curvature,
-                             class_groups=class_groups, _transform=rescale)
+                             class_groups=class_groups, correlation=correlation,
+                             prior_sd=prior_sd, _transform=rescale)
     S_norm, clusters = prep["S_norm"], prep["clusters"]
     F_per = fit["F matrix"] if isinstance(fit["F matrix"], dict) else {None: fit["F matrix"]}
     labels = list(dict.fromkeys(clusters.tolist()))
@@ -114,7 +116,9 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
     }
     if len(labels) > 1:
         out["clusters"] = clusters
-    groups_idx = _class_group_index(class_groups, list(abundances.columns))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        groups_idx = _class_group_index(class_groups, list(abundances.columns))
     if groups_idx:
         out["Group abundances"] = pd.DataFrame(
             {g: abundances.iloc[:, idx].sum(axis=1) for g, idx in groups_idx.items()},

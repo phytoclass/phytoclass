@@ -18,7 +18,7 @@ from .checks import (bounded_weights, default_min_max, load_Fm, load_Fp, load_mi
 from .fit import fit_pigments, fit_pigments_prior
 from .identifiability import trade_limits
 
-__version__ = "3.0.0.9001"
+__version__ = "3.0.0.9002"
 
 __all__ = [
     "simulated_annealing", "simulated_annealing_new", "chemtax", "compare_models", "fit_pigments", "fit_pigments_prior", "matrix_checks",

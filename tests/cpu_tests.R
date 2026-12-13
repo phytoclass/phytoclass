@@ -251,22 +251,62 @@ stopifnot(abs(rs$sd - sd(c(0, 1e-3, 2e-3, 3e-3))) < 1e-8)
 tl_res <- suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 20,
                                                class_groups = list(DH = c("Diatoms-2", "Haptophytes"))))
 tl <- trade_limits(tl_res)
-stopifnot(nrow(tl$pairs) > 0, all(tl$pairs$max_share >= 0 & tl$pairs$max_share <= 1),
-          identical(tl$pairs, tl_res$identifiability),
+stopifnot(nrow(tl$pairs) > 0, all(tl$pairs$min_shift <= 0), all(tl$pairs$max_shift >= 0),
+          all(tl$pairs$max_shift <= 1), identical(tl$pairs, tl_res$identifiability),
           all(abs(tl_res[["Group abundances"]]$DH - rowSums(tl_res[["Class abundances"]][, c("Diatoms-2", "Haptophytes")])) < 1e-12))
 top <- tl$pairs[1, ]
+stopifnot(top$min_shift < 0, top$donor_low < top$donor_now, top$donor_high > top$donor_now)
 Ffit <- tl_res[["F matrix"]]
 Cfit <- as.matrix(tl_res[["Class abundances"]])
-a <- top$max_share * (1 - 1e-9)
-C2 <- Cfit; F2 <- Ffit
-C2[, top$receiver] <- Cfit[, top$receiver] + a * Cfit[, top$donor]
-C2[, top$donor] <- (1 - a) * Cfit[, top$donor]
-F2[top$donor, ] <- (Ffit[top$donor, ] - a * Ffit[top$receiver, ]) / (1 - a)
 bb <- tl_res$bounds
 idx <- cbind(match(bb$class, rownames(Ffit)), match(bb$pigment, colnames(Ffit)))
-stopifnot(max(abs(C2 %*% F2 - Cfit %*% Ffit)) < 1e-9 * max(Cfit %*% Ffit),
-          all(F2[idx] >= bb$min_used * (1 - 1e-6)), all(F2[idx] <= bb$max_used * (1 + 1e-6)),
-          all(F2 >= -1e-12))
+shifted <- function(a) {
+  C2 <- Cfit; F2 <- Ffit
+  C2[, top$receiver] <- Cfit[, top$receiver] + a * Cfit[, top$donor]
+  C2[, top$donor] <- (1 - a) * Cfit[, top$donor]
+  F2[top$donor, ] <- (Ffit[top$donor, ] - a * Ffit[top$receiver, ]) / (1 - a)
+  list(C = C2, F = F2)
+}
+# Both ends of the range fit identically, keep abundances non-negative and
+# ratios within their bounds.
+for (a in c(top$min_shift, top$max_shift) * (1 - 1e-9)) {
+  sh <- shifted(a)
+  stopifnot(max(abs(sh$C %*% sh$F - Cfit %*% Ffit)) < 1e-9 * max(Cfit %*% Ffit),
+            all(sh$F[idx] >= bb$min_used * (1 - 1e-6)), all(sh$F[idx] <= bb$max_used * (1 + 1e-6)),
+            all(sh$F >= -1e-12), all(sh$C >= -1e-9))
+}
+# The feasible range does not depend on where the fit lies within it: from
+# the low end, the same span is found and the warning remains.
+sh <- shifted(top$max_shift * (1 - 1e-9))
+moved <- tl_res
+moved[["F matrix"]] <- sh$F
+moved[["Class abundances"]] <- as.data.frame(sh$C)
+tl2 <- trade_limits(moved)
+row2 <- tl2$pairs[tl2$pairs$receiver == top$receiver & tl2$pairs$donor == top$donor, ]
+stopifnot(abs(row2$median_points - top$median_points) < 1e-4 * top$median_points,
+          abs(row2$donor_low - top$donor_low) < 1e-3, abs(row2$donor_high - top$donor_high) < 1e-3)
+w2 <- tryCatch(phytoclass:::identifiability_warning(tl2$pairs, 10), warning = function(w) conditionMessage(w))
+stopifnot(is.character(w2), grepl("cannot be separated", w2))
+# Clusters: per-cluster ranges and the worst cluster.
+tlc <- suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 10,
+                                            clusters = rep(1:2, length.out = nrow(Sp))))
+tc <- trade_limits(tlc)
+stopifnot(is.list(tc$range), length(tc$range) == 2L, all(c("worst_cluster", "worst_cluster_points") %in% names(tc$pairs)),
+          all(tc$pairs$worst_cluster_points >= 0), nrow(tc$by_cluster) == 2L * nrow(tc$pairs))
+# Repeated group members are counted once; correlation can be skipped.
+dup <- withCallingHandlers(simulated_annealing(Sp, verbose = FALSE, niter = 5, uncertainty = TRUE, ndraws = 50,
+                                               correlation = FALSE, identifiability_threshold = Inf,
+                                               class_groups = list(D = c("Diatoms-2", "Diatoms-2"))),
+                           warning = function(w) if (grepl("repeated", conditionMessage(w))) invokeRestart("muffleWarning"))
+stopifnot(max(abs(dup[["Group abundances"]]$D - dup[["Class abundances"]][["Diatoms-2"]])) < 1e-12,
+          is.null(dup$uncertainty$correlation))
+# Per-ratio prior widths from an sd_log column.
+mm <- as.data.frame(min_max)
+mm$sd_log <- NA_real_
+mm$sd_log[mm[[1]] == "Haptophytes" & mm[[2]] == "X19hex"] <- 0.2
+ps <- suppressWarnings(simulated_annealing(Sp, user_defined_min_max = mm, verbose = FALSE, anneal = FALSE))
+stopifnot(abs(ps$prior$sd_log["Haptophytes", "X19hex"] - 0.2) < 1e-12,
+          ps$prior$sd_log["Haptophytes", "Fuco"] > 0.2)
 # Warning for classes that cannot be separated, and none when switched off.
 w <- tryCatch(simulated_annealing(Sp, verbose = FALSE, niter = 5), warning = function(w) conditionMessage(w))
 stopifnot(is.character(w), grepl("cannot be separated", w))

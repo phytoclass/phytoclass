@@ -57,13 +57,15 @@
 #'   \code{simulated_annealing_old()} and ignored.
 #' @param alt_pro_name Optional extra spelling of the divinyl chlorophyll a
 #'   column, which is then treated as DV chl a (Prochlorococcus).
-#' @param curvature,class_groups See \code{fit_pigments_prior()}. With
+#' @param curvature,class_groups,correlation,prior_sd See
+#'   \code{fit_pigments_prior()}. With
 #'   \code{class_groups}, \code{Group abundances} (and with
 #'   \code{uncertainty = TRUE} its lower, upper and sd, computed within each
 #'   draw) are returned as well.
-#' @param identifiability_threshold Warn when a pair of classes can trade a
-#'   median of at least this many percent of Tchla without changing the fit
-#'   (see \code{trade_limits()}). Inf turns the warning off.
+#' @param identifiability_threshold Warn when the feasible range of a transfer
+#'   between two classes with an identical fit (see \code{trade_limits()})
+#'   spans a median of at least this many percent of Tchla, in any cluster.
+#'   Inf turns the warning off.
 #' @param seed Seed for reproducible results. An integer preserves the caller's
 #'   RNG state.
 #' @return A list with the elements of \code{simulated_annealing_old()}:
@@ -106,7 +108,8 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
                                     verbose = TRUE, seed = 1L, total_includes_dv = TRUE,
                                     step = NULL, check_converge = NULL, alt_pro_name = NULL,
                                     curvature = c("gauss_newton", "hessian"),
-                                    class_groups = NULL, identifiability_threshold = 10) {
+                                    class_groups = NULL, identifiability_threshold = 10,
+                                    correlation = TRUE, prior_sd = NULL) {
   method <- match.arg(method)
   if (!is.null(alt_pro_name)) {
     alt <- tolower(colnames(S)) %in% tolower(alt_pro_name)
@@ -156,7 +159,8 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
                             widen_bounds = widen_bounds, max_widen = max_widen,
                             widen_factor = widen_factor, widen_threshold = widen_threshold,
                             anneal_subsample = anneal_subsample, curvature = curvature,
-                            class_groups = class_groups, .transform = rescale)
+                            class_groups = class_groups, correlation = correlation,
+                            prior_sd = prior_sd, .transform = rescale)
 
   per_cluster <- if (is.list(fit[["F matrix"]])) fit[["F matrix"]] else list(fit[["F matrix"]])
   labels <- unique(prep$clusters)
@@ -188,7 +192,7 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
     "precision" = fit$precision
   )
   if (length(labels) > 1L) out$clusters <- prep$clusters
-  groups_idx <- class_group_index(class_groups, colnames(abundances))
+  groups_idx <- suppressWarnings(class_group_index(class_groups, colnames(abundances)))
   if (length(groups_idx)) {
     out[["Group abundances"]] <- as.data.frame(lapply(groups_idx, function(g)
       rowSums(abundances[, g, drop = FALSE])), check.names = FALSE, row.names = rownames(abundances))

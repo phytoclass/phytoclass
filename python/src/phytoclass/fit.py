@@ -132,7 +132,8 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
                        uncertainty_method="laplace", abundance_noise=True, hyper_draws=200,
                        widen_bounds=True, max_widen=2, widen_factor=2.0, widen_threshold=2.0,
                        anneal_shifts=None, anneal_subsample=300, sigma2=None,
-                       curvature="gauss_newton", class_groups=None, _transform=None):
+                       curvature="gauss_newton", class_groups=None, correlation=True,
+                       prior_sd=None, _transform=None):
     """Variable projection with an annealed, data-calibrated prior on log ratios.
 
     Port of the R function ``fit_pigments_prior()``. See its documentation for
@@ -143,6 +144,10 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
     upper, mean and sd of every class abundance, ``correlation``, ``groups``
     for ``class_groups``, ``ratio_only``, with diagnostics) and ``precision``.
     ``curvature`` is ``"gauss_newton"`` (default) or ``"hessian"``.
+    ``correlation=False`` skips ``uncertainty["correlation"]`` (the mean over
+    samples of the correlation between classes across draws). ``prior_sd``
+    (classes by pigments, or an ``sd_log`` column in the bounds table) sets
+    prior standard deviations on the log scale for individual ratios.
     """
     if curvature not in ("gauss_newton", "hessian"):
         raise ValueError("curvature must be 'gauss_newton' or 'hessian'.")
@@ -195,6 +200,16 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
         use = np.isfinite(given) & (given > 0)
         mid = mid.copy()
         mid[use] = np.clip(np.log(given[use]), lo[use], hi[use])
+    if prior_sd is None:
+        prior_sd = typical_centre(user_defined_min_max, Fdf, free, column="sd_log")
+    if prior_sd is not None:
+        psd = pd.DataFrame(prior_sd).reindex(index=Fdf.index, columns=Fdf.columns)
+        given = psd.to_numpy(dtype=float)[free]
+        if np.any(np.isfinite(given) & (given < 0)):
+            raise ValueError("prior_sd must be positive.")
+        use = np.isfinite(given) & (given > 0)
+        s0 = s0.copy()
+        s0[use] = given[use]
 
     def build(theta):
         F = lower.copy()
@@ -271,9 +286,12 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
             CC = Ck.T @ Ck
             T2 = 0.0
             if A.size:
-                DA = design[:, A]
-                B = (DA[p_free, :] * a[:, None]).T
-                T2 = B.T @ np.linalg.solve(DA.T @ DA, B)
+                # Orthonormal basis of the active profiles by SVD (stable for
+                # nearly dependent profiles).
+                Uq, dq, _ = np.linalg.svd(design[:, A], full_matrices=False)
+                Q = Uq[:, dq > max(design.shape) * dq.max() * np.finfo(float).eps]
+                Wq = (Q[p_free, :] * a[:, None]).T
+                T2 = Wq.T @ Wq
             H += (M1 - T2) * CC
         return (H + H.T) / 2
 
@@ -295,7 +313,7 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
         ng = len(groups_idx)
         res = dict(rows=u["rows"], main={}, ratio_only={} if abundance_noise else None,
                    groups={} if ng else None,
-                   cor=np.full((u["n"], k, k), np.nan))
+                   cor=dict(sum=np.zeros((k, k)), n=np.zeros((k, k))) if correlation else None)
         for key in ("lower", "median", "upper", "mean", "sd"):
             res["main"][key] = np.empty((u["n"], k))
             if abundance_noise:
@@ -330,7 +348,10 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
                 target["lower"][local], target["median"][local], target["upper"][local] = qs
                 target["mean"][local] = arr.mean(axis=2)
                 target["sd"][local] = arr.std(axis=2, ddof=1) if nd > 1 else 0.0
-            res["cor"][local] = _draw_correlation(X)
+            if correlation:
+                cs, cn = _draw_correlation(X)
+                res["cor"]["sum"] += cs
+                res["cor"]["n"] += cn
         if theta.shape[1]:
             res["F_q"] = np.quantile(np.exp(theta), [q[0], q[2]], axis=0)
             res["F_sd"] = np.exp(theta).std(axis=0, ddof=1)
@@ -342,20 +363,23 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
                     for key in ("lower", "median", "upper", "mean", "sd")}
         out, ratio_only = empty(Fdf.index), empty(Fdf.index) if abundance_noise else None
         grp = empty(list(groups_idx)) if groups_idx else None
-        cors = np.full((len(Sdf), k, k), np.nan)
+        cs, cn = np.zeros((k, k)), np.zeros((k, k))
         for p in per:
             for target, src in ((out, p["main"]), (ratio_only, p["ratio_only"]), (grp, p["groups"])):
                 if target is not None:
                     for key in target:
                         target[key][p["rows"]] = src[key]
-            cors[p["rows"]] = p["cor"]
+            if correlation:
+                cs += p["cor"]["sum"]
+                cn += p["cor"]["n"]
         frame = lambda d, cols: {key: pd.DataFrame(v, index=Sdf.index, columns=cols)
                                  for key, v in d.items()}
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            corr = np.nanmedian(cors, axis=0)
+        corr = None
+        if correlation:
+            corr = pd.DataFrame(np.where(cn > 0, cs / np.maximum(cn, 1), np.nan),
+                                index=Fdf.index, columns=Fdf.index)
         unc = frame(out, Fdf.index)
-        unc.update(correlation=pd.DataFrame(corr, index=Fdf.index, columns=Fdf.index),
+        unc.update(correlation=corr,
                    groups=frame(grp, list(groups_idx)) if grp is not None else None,
                    ratio_only=frame(ratio_only, Fdf.index) if ratio_only is not None else None)
         return unc
@@ -694,11 +718,12 @@ def halton_point(i, m):
     return np.array(out)
 
 
-def typical_centre(min_max, Fdf, free):
-    """Prior centre from an optional 'typical' column of the bounds table."""
+def typical_centre(min_max, Fdf, free, column="typical"):
+    """Ratio matrix from an optional column of the bounds table ('typical' for
+    the prior centre, 'sd_log' for prior widths)."""
     from .checks import load_min_max
     tab = load_min_max() if min_max is None else pd.DataFrame(min_max)
-    cols = [c for c in tab.columns if str(c).lower() == "typical"]
+    cols = [c for c in tab.columns if str(c).lower() == column.lower()]
     if not cols:
         return None
     lookup = {(r[0], r[1]): r[2] for r in tab[[tab.columns[0], tab.columns[1], cols[0]]]
@@ -766,6 +791,11 @@ def _class_group_index(class_groups, classes):
     out = {}
     for name, members in class_groups.items():
         members = [members] if isinstance(members, str) else list(members)
+        repeated = sorted({c for c in members if members.count(c) > 1})
+        if repeated:
+            warnings.warn(f"class_groups['{name}']: repeated classes counted once: "
+                          + ", ".join(repeated))
+            members = list(dict.fromkeys(members))
         missing = [c for c in members if c not in classes]
         if missing:
             warnings.warn(f"class_groups['{name}']: not in the fitted classes and ignored: "
@@ -779,15 +809,14 @@ def _class_group_index(class_groups, classes):
 
 
 def _draw_correlation(X):
-    """Correlation between classes across draws for each sample; X is
-    samples x classes x draws."""
+    """Sum and count over samples of the correlation between classes across
+    draws; X is samples x classes x draws."""
     Xc = X - X.mean(axis=2, keepdims=True)
     nrm = np.sqrt(np.sum(Xc ** 2, axis=2))
     with np.errstate(invalid="ignore", divide="ignore"):
-        num = np.einsum("ikd,ild->ikl", Xc, Xc)
-        cor = num / (nrm[:, :, None] * nrm[:, None, :])
-    cor[~np.isfinite(cor)] = np.nan
-    return cor
+        cor = np.einsum("ikd,ild->ikl", Xc, Xc) / (nrm[:, :, None] * nrm[:, None, :])
+    ok = np.isfinite(cor)
+    return np.where(ok, cor, 0).sum(axis=0), ok.sum(axis=0).astype(float)
 
 
 def _precision_table(units, ratio_names, curvature, labels):

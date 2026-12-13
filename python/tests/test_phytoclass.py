@@ -298,25 +298,65 @@ def test_interval_level_and_fixed_ratios():
 def test_trade_limits_preserves_fit():
     with pytest.warns(UserWarning, match="cannot be separated"):
         r = pc.simulated_annealing(pc.load_Sp(), verbose=False, plot=False, niter=20,
-                                           class_groups={"DH": ["Diatoms-2", "Haptophytes"]})
+                                   class_groups={"DH": ["Diatoms-2", "Haptophytes"]})
     tl = pc.trade_limits(r)
-    assert len(tl["pairs"]) and tl["pairs"].equals(r["identifiability"])
+    pairs = tl["pairs"]
+    assert len(pairs) and pairs.equals(r["identifiability"])
+    assert (pairs["min_shift"] <= 0).all() and (pairs["max_shift"] >= 0).all()
     C = r["Class abundances"]
     assert np.allclose(r["Group abundances"]["DH"], C["Diatoms-2"] + C["Haptophytes"])
-    top = tl["pairs"].iloc[0]
-    F = r["F matrix"].copy()
-    Cm = C.copy()
-    a = top["max_share"] * (1 - 1e-9)
-    C2, F2 = Cm.copy(), F.copy()
-    C2[top["receiver"]] = Cm[top["receiver"]] + a * Cm[top["donor"]]
-    C2[top["donor"]] = (1 - a) * Cm[top["donor"]]
-    F2.loc[top["donor"]] = (F.loc[top["donor"]] - a * F.loc[top["receiver"]]) / (1 - a)
-    base = Cm.to_numpy() @ F.to_numpy()
-    assert np.max(np.abs(C2.to_numpy() @ F2.to_numpy() - base)) < 1e-9 * base.max()
+    top = pairs.iloc[0]
+    assert top["min_shift"] < 0 and top["donor_low"] < top["donor_now"] < top["donor_high"]
+    F = r["F matrix"]
+    base = C.to_numpy() @ F.to_numpy()
     bb = r["bounds"]
-    vals = np.array([F2.loc[c, p] for c, p in zip(bb["class"], bb["pigment"])])
-    assert np.all(vals >= bb["min_used"] * (1 - 1e-6)) and np.all(vals <= bb["max_used"] * (1 + 1e-6))
+
+    def shifted(a):
+        C2, F2 = C.copy(), F.copy()
+        C2[top["receiver"]] = C[top["receiver"]] + a * C[top["donor"]]
+        C2[top["donor"]] = (1 - a) * C[top["donor"]]
+        F2.loc[top["donor"]] = (F.loc[top["donor"]] - a * F.loc[top["receiver"]]) / (1 - a)
+        return C2, F2
+    for a in (top["min_shift"] * (1 - 1e-9), top["max_shift"] * (1 - 1e-9)):
+        C2, F2 = shifted(a)
+        assert np.max(np.abs(C2.to_numpy() @ F2.to_numpy() - base)) < 1e-9 * base.max()
+        vals = np.array([F2.loc[c, p] for c, p in zip(bb["class"], bb["pigment"])])
+        assert np.all(vals >= bb["min_used"] * (1 - 1e-6)) and np.all(vals <= bb["max_used"] * (1 + 1e-6))
+        assert (C2.to_numpy() >= -1e-9).all()
+    # Same range, and the warning remains, from the low end of the range.
+    C2, F2 = shifted(top["max_shift"] * (1 - 1e-9))
+    moved = dict(r, **{"F matrix": F2, "Class abundances": C2})
+    p2 = pc.trade_limits(moved)["pairs"]
+    row = p2[(p2["receiver"] == top["receiver"]) & (p2["donor"] == top["donor"])].iloc[0]
+    assert abs(row["median_points"] - top["median_points"]) < 1e-4 * top["median_points"]
+    with pytest.warns(UserWarning, match="cannot be separated"):
+        from phytoclass.identifiability import _identifiability_warning
+        _identifiability_warning(p2, 10)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         pc.simulated_annealing(pc.load_Sp(), verbose=False, plot=False, niter=5,
-                                       identifiability_threshold=np.inf)
+                               identifiability_threshold=np.inf)
+
+
+def test_clusters_duplicates_correlation_prior_sd():
+    Sp = pc.load_Sp()
+    rc = pc.simulated_annealing(Sp, verbose=False, plot=False, niter=10,
+                                clusters=np.tile([1, 2], len(Sp))[:len(Sp)],
+                                identifiability_threshold=np.inf)
+    tc = pc.trade_limits(rc)
+    assert isinstance(tc["range"], dict) and len(tc["range"]) == 2
+    assert {"worst_cluster", "worst_cluster_points"} <= set(tc["pairs"].columns)
+    assert len(tc["by_cluster"]) == 2 * len(tc["pairs"])
+    with pytest.warns(UserWarning, match="repeated"):
+        d = pc.simulated_annealing(Sp, verbose=False, plot=False, niter=5, uncertainty=True, ndraws=50,
+                                   correlation=False, identifiability_threshold=np.inf,
+                                   class_groups={"D": ["Diatoms-2", "Diatoms-2"]})
+    assert np.allclose(d["Group abundances"]["D"], d["Class abundances"]["Diatoms-2"])
+    assert d["uncertainty"]["correlation"] is None
+    mm = pc.load_min_max().copy()
+    mm["sd_log"] = np.nan
+    mm.loc[(mm.iloc[:, 0] == "Haptophytes") & (mm.iloc[:, 1] == "X19hex"), "sd_log"] = 0.2
+    ps = pc.simulated_annealing(Sp, user_defined_min_max=mm, verbose=False, plot=False, anneal=False,
+                                identifiability_threshold=np.inf)
+    sd = ps["prior"]["sd_log"]
+    assert abs(sd.loc["Haptophytes", "X19hex"] - 0.2) < 1e-12 and sd.loc["Haptophytes", "Fuco"] > 0.2

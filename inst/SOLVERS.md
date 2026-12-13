@@ -154,21 +154,26 @@ tests, nominal 95% intervals covered the true abundances 92% of the time
 (`uncertainty_method = "laplace"`, default) and 83% with `"psis"` (importance
 reweighting, diagnostic `k` should stay below 0.7).
 
-## Classes the pigments cannot separate (3.0.0.9001)
+## Classes the pigments cannot separate (3.0.0.9001, two-sided from 3.0.0.9002)
 Some classes can trade abundance without any change in the fitted pigments.
 If a donor class contains every pigment of a receiver class, moving a share
 alpha of the donor's chlorophyll to the receiver, and rescaling the donor's
-ratios to (F_d - alpha F_r) / (1 - alpha), leaves C F exactly unchanged. Only
-the ratio bounds and the prior then decide how much each class gets.
-`trade_limits()` gives the largest such share for every pair, within the ratio
-bounds used, and `simulated_annealing()` warns when a pair can trade a median
-of at least 10% of Tchla (`identifiability_threshold`).
+ratios to (F_d - alpha F_r) / (1 - alpha), leaves C F exactly unchanged.
+Negative alpha moves part of the receiver to the donor instead. Only the ratio
+bounds, non-negative abundances and the prior then decide how much each class
+gets. `trade_limits()` gives the full feasible range of alpha for every
+ordered pair, and `simulated_annealing()` warns when that range spans a median
+of at least 10% of Tchla in any cluster (`identifiability_threshold`). As the
+range covers both directions, it is the same wherever in it the fit lands.
 
-| Data | Pair | Largest share moved | Median % of Tchla | Draw correlation |
+| Data | Donor (receiver) | Donor, % of Tchla: low / fitted / high (median) | Range, points of Tchla | Draw correlation |
 | --- | --- | --- | --- | --- |
-| `Sp` | Haptophytes to Diatoms-2 | 67% | 29 | -0.99 |
-| `Sm` | Prasinophytes to Chlorophytes | 52% | 7.8 | -0.50 |
-| `Sm` | Haptophytes to Diatoms-2 | 35% | 7.0 | -0.48 |
+| `Sp` | Haptophytes (Diatoms-2) | 15 / 44 / 58 | 43 | -0.99 |
+| `Sm` | Prasinophytes (Chlorophytes) | 7 / 15 / 15 | 7.5 | -0.50 |
+| `Sm` | Haptophytes (Diatoms-2) | 13 / 20 / 20 | 7.0 | -0.48 |
+
+On `Sm` the reverse direction is blocked: some samples have no chlorophytes
+(or no diatoms) to give back, and abundances cannot go negative.
 
 On `Sp` the individual intervals for diatoms and haptophytes span about 53% of
 Tchla, but the interval of their sum, computed within each draw with

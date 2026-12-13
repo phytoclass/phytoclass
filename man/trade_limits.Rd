@@ -12,31 +12,43 @@ trade_limits(result, tol = 1e-09)
 \item{tol}{Tolerance for comparing fixed ratios.}
 }
 \value{
-A list with \code{share}, a classes-by-classes matrix (rows
-receivers, columns donors; one per cluster with clusters) of the largest
-share of the donor's abundance that can move, and \code{pairs}, a data
-frame of the pairs that can trade: \code{max_share}, and the median and
-largest amount that can move as a percentage of each sample's Tchla
-(\code{median_points}, \code{max_points}), plus the median correlation of
-the two classes across the uncertainty draws when available.
+A list with \code{range}, per cluster, the lower and upper limits of
+\eqn{\alpha} (matrices, rows receivers and columns donors); \code{pairs},
+a data frame of the pairs that can trade, with \code{min_shift} and
+\code{max_shift} (the limits of \eqn{\alpha}, as fractions of the donor's
+abundance), \code{median_points} and \code{max_points} (the width of the
+feasible range as a percentage of each sample's Tchla), the median
+contribution of the donor and the receiver at the two ends of the range
+and now (percent of Tchla: \code{donor_low}, \code{donor_now},
+\code{donor_high}, \code{receiver_low}, \code{receiver_now},
+\code{receiver_high}), with clusters \code{worst_cluster} and
+\code{worst_cluster_points} (the cluster with the widest median range),
+and the median correlation of the two classes across the uncertainty
+draws when available; and \code{by_cluster}, the same limits and median
+width per cluster.
 }
 \description{
-For every pair of classes, the largest share of one class (the donor) that
-can be reassigned to another (the receiver) while every fitted pigment
-concentration stays exactly the same and every ratio stays within the
-bounds used. With \eqn{C_r' = C_r + \alpha C_d}, \eqn{C_d' = (1 - \alpha)
-C_d} and \eqn{F_d' = (F_d - \alpha F_r) / (1 - \alpha)}, the product
-\eqn{CF} is unchanged, so the pigments alone cannot tell the two solutions
-apart; only the prior on the ratios can. This needs every pigment of the
-receiver to be in the donor, and the donor's fixed ratios (e.g. Tchla) to
-equal the receiver's.
+For every ordered pair of classes (a receiver and a donor), the range of
+transfers \eqn{\alpha} for which
+\deqn{C_r' = C_r + \alpha C_d,\quad C_d' = (1 - \alpha) C_d,\quad
+  F_d' = (F_d - \alpha F_r) / (1 - \alpha)}
+reproduces every fitted pigment exactly (\eqn{C'F' = CF}), keeps every
+abundance non-negative and keeps every ratio of the donor within the bounds
+used. Positive \eqn{\alpha} moves part of the donor to the receiver;
+negative \eqn{\alpha} moves part of the receiver to the donor, whose ratios
+become a blend of both. Along this whole range the pigments alone cannot
+tell the solutions apart; only the prior on the ratios can. The transfer
+needs every pigment of the receiver to be in the donor and the donor's fixed
+ratios (e.g. Tchla) to equal the receiver's. Swapping receiver and donor is a
+different direction (it changes the other class's ratios), so both are
+listed.
 }
 \details{
-The transfer is one exact direction of ambiguity, so the shares are a lower
-bound on how far the classes can trade off; the uncertainty draws
-(\code{uncertainty$correlation}) show the combined effect of all directions
-and of noise. A pair with a large share is best reported as a sum, with
-\code{class_groups} in \code{simulated_annealing()}.
+The range is a lower bound on the structural ambiguity (other directions,
+and transfers among three or more classes, may add to it) and is not a
+probability interval: every solution in it fits equally well. Covering both
+directions from the fitted solution, it does not depend on where in the
+range the fit happened to land.
 }
 \examples{
 \dontrun{

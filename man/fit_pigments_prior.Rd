@@ -40,6 +40,8 @@ fit_pigments_prior(
   sigma2 = NULL,
   curvature = c("gauss_newton", "hessian"),
   class_groups = NULL,
+  correlation = TRUE,
+  prior_sd = NULL,
   .transform = NULL
 )
 }
@@ -190,6 +192,18 @@ within every draw, so its interval reflects the negative correlation
 between classes that the pigments cannot separate (the interval of a sum
 is usually much narrower than the sum of the intervals).}
 
+\item{correlation}{Return \code{uncertainty$correlation}, the mean over
+samples of the correlation between class abundances across draws. Costs
+about as much again as the draws for many classes; FALSE skips it (e.g.
+for satellite data).}
+
+\item{prior_sd}{Optional matrix (classes by pigments, like \code{Fmat}) of
+prior standard deviations on the log scale for individual ratios, e.g.
+from independent culture or field data. If NULL, a column named
+\code{sd_log} in the bounds table gives them where it holds a positive
+value. Other ratios keep the default of one quarter of the log range of
+their bounds. Annealing scales all widths by one common factor.}
+
 \item{.transform}{Internal: function(C, rows) applied to each draw's
 abundances before the intervals are summarised. Used by
 \code{simulated_annealing()} to scale abundances to Tchla; leave NULL.}
@@ -205,7 +219,7 @@ likelihood of the selected prior, up to a constant), \code{trace},
 \code{weights}, \code{method} and, with \code{uncertainty = TRUE},
 \code{uncertainty}: lower, median and upper bounds, mean and sd of every
 class abundance, with the PSIS diagnostic \code{k} and effective sample size
-per cluster for \code{"psis"}, \code{correlation} (median over samples
+per cluster for \code{"psis"}, \code{correlation} (mean over samples
 of the correlation between class abundances across draws), \code{groups}
 (summaries for \code{class_groups}) and \code{ratio_only} (summaries
 without the abundance noise, from the same draws). \code{F interval} then

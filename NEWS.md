@@ -1,3 +1,29 @@
+# phytoclass 3.0.0.9002 (development)
+
+* `trade_limits()` now finds the full feasible range of each transfer, in both
+  directions from the fitted solution (receiver to donor as well as donor to
+  receiver, limited by non-negative abundances and the ratio bounds). The
+  range, and so the warning, no longer depends on where in the range the fit
+  landed. On `Sp`, the haptophytes could be anywhere from 15% to 58% of Tchla
+  (median) with an identical fit; the fit gives 44%. New columns: `min_shift`,
+  `max_shift`, and the donor's and receiver's contributions at both ends
+  (`donor_low`, `donor_now`, `donor_high`, `receiver_low`, ...).
+* With clusters, the identifiability warning is judged on the worst cluster
+  (`worst_cluster`, `worst_cluster_points`; per-cluster ranges in
+  `trade_limits()$by_cluster`), so a problem in one cluster is not hidden by
+  the overall median.
+* The projected Gauss-Newton curvature uses an SVD basis of the active
+  profiles instead of solving the normal equations, which is stable when
+  profiles are nearly dependent.
+* `uncertainty$correlation` is now the mean over samples (accumulated block by
+  block, so memory no longer grows with the number of samples) and can be
+  skipped with `correlation = FALSE`.
+* `prior_sd`, or an `sd_log` column in the bounds table, sets prior standard
+  deviations (log scale) for individual ratios. Ratios without a value keep
+  the default width; the default bounds table has no such column, so results
+  are unchanged.
+* Repeated classes in `class_groups` are counted once, with a warning.
+
 # phytoclass 3.0.0.9001 (development)
 
 ## Uncertainty and identifiability

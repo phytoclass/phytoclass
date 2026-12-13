@@ -39,7 +39,9 @@ simulated_annealing(
   alt_pro_name = NULL,
   curvature = c("gauss_newton", "hessian"),
   class_groups = NULL,
-  identifiability_threshold = 10
+  identifiability_threshold = 10,
+  correlation = TRUE,
+  prior_sd = NULL
 )
 
 simulated_annealing_new(...)
@@ -140,14 +142,16 @@ These columns are matched without regard to case.}
 \item{alt_pro_name}{Optional extra spelling of the divinyl chlorophyll a
 column, which is then treated as DV chl a (Prochlorococcus).}
 
-\item{curvature, class_groups}{See \code{fit_pigments_prior()}. With
+\item{curvature, class_groups, correlation, prior_sd}{See
+\code{fit_pigments_prior()}. With
 \code{class_groups}, \code{Group abundances} (and with
 \code{uncertainty = TRUE} its lower, upper and sd, computed within each
 draw) are returned as well.}
 
-\item{identifiability_threshold}{Warn when a pair of classes can trade a
-median of at least this many percent of Tchla without changing the fit
-(see \code{trade_limits()}). Inf turns the warning off.}
+\item{identifiability_threshold}{Warn when the feasible range of a transfer
+between two classes with an identical fit (see \code{trade_limits()})
+spans a median of at least this many percent of Tchla, in any cluster.
+Inf turns the warning off.}
 
 \item{...}{For \code{simulated_annealing_new()}: arguments passed to
 \code{simulated_annealing()}.}
