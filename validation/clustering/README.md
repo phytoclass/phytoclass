@@ -1,4 +1,4 @@
-# Which samples should share a ratio matrix? (exploratory, 3.0.0.9010)
+# Which samples should share a ratio matrix? (exploratory, 3.0.0.9011)
 
 Not part of the package. Scripts and results behind the clustering notes in
 `inst/SOLVERS.md`.
@@ -15,3 +15,7 @@ Not part of the package. Scripts and results behind the clustering notes in
   the Chl c2-MGDG pigments.
 * `fav.R` (2 x ~15 min): `marker_results.csv`, a case favourable to marker
   ratios (haptophytes in every sample, MGDG pigments well above detection).
+
+The package function `cluster_markers()` (3.0.0.9011) is the marker-ratio
+option with the held-out test of `cv_features()`; its tests use one `fav.R`
+dataset (`tests/data/two_regimes.csv`).

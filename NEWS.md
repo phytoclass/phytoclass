@@ -1,3 +1,18 @@
+# phytoclass 3.0.0.9011 (development)
+
+* `cluster_markers()` (new, R and Python) clusters samples by the log ratios
+  between marker pigments that only one group has (in `Fm`, 19'-hex and the
+  Chl c2-MGDGs of haptophytes), which do not depend on the group's abundance.
+  A split is kept only if ratio matrices fitted to the clusters predict
+  held-out samples better than one matrix by more than two standard errors;
+  held-out samples are assigned by marker ratios, never by which matrix fits
+  them best. One cluster is the default outcome, and the labels go to
+  `simulated_annealing(clusters = )`. `block` keeps stations or cruises
+  together in cross-validation. In a simulation with two regimes it chose two
+  clusters (gain 8.5 standard errors) and assigned 96% of samples to the right
+  regime; with constant ratios, and on `Sm` and `Sp`, it kept one cluster.
+  `Cluster()` is unchanged; it clusters on pigment composition, which groups
+  similar communities rather than similar ratios (see `inst/SOLVERS.md`).
 # phytoclass 3.0.0.9010 (development)
 
 * Fixed: with `pigment_sd`, the uncertainty of DV chl a did not reach

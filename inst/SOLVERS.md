@@ -324,7 +324,7 @@ noise level. It reliably keeps classes that are present, but can keep an absent
 class and its probabilities are overconfident; treat it as evidence for keeping
 a class rather than proof that one is absent.
 
-## Clustering: which samples should share a ratio matrix (notes, 3.0.0.9010)
+## Clustering: which samples should share a ratio matrix (notes, 3.0.0.9011)
 Exploratory tests in `validation/clustering` (40 datasets of 120 samples; mean
 error in group shares, points of Tchla):
 
@@ -353,6 +353,13 @@ error in group shares, points of Tchla):
 * Any clustering option should keep one cluster unless held-out samples, or
   independent data, show the split helps; in-sample fit and in-sample evidence
   both favour splits that fit noise.
+
+`cluster_markers()` implements the marker-ratio option this way: k-means on the
+marker log ratios, 5-fold cross-validation (blocks of samples kept together if
+`block` is given), held-out samples assigned to the nearest centre in
+marker-ratio space, and a split kept only if its held-out loss beats one
+cluster by more than `min_se = 2` standard errors. Splits that leave a cluster
+smaller than `min_n` in any training fold are not tested.
 
 ## Prochlorococcus
 With DV chl a in the data, the DV-carrying class is set to the measured DV chl a
