@@ -1,6 +1,6 @@
 # Joined datasets: m sub-datasets, each with its own ratio matrix drawn within the
 # published ranges (its own "seed ratios"), pooled and then clustered.
-source("simlib.R"); source("cluslib.R")
+source("simlib.R"); source("cluslib.R"); source("cluster_markers.R")
 part <- as.integer(commandArgs(TRUE)[1])
 jobs <- expand.grid(rep = 1:5, m = c(2, 3), community = c("same", "different"), stringsAsFactors = FALSE)
 jobs <- jobs[seq(part, nrow(jobs), by = 2), ]

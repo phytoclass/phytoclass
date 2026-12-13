@@ -324,7 +324,7 @@ noise level. It reliably keeps classes that are present, but can keep an absent
 class and its probabilities are overconfident; treat it as evidence for keeping
 a class rather than proof that one is absent.
 
-## Clustering: which samples should share a ratio matrix (notes, 3.0.0.9011)
+## Clustering: which samples should share a ratio matrix (notes, 3.0.0.9012)
 Exploratory tests in `validation/clustering` (40 datasets of 120 samples; mean
 error in group shares, points of Tchla):
 
@@ -350,16 +350,15 @@ error in group shares, points of Tchla):
   and a held-out test kept one cluster in 5 of 6 constant datasets. The one
   false split raised the error from 1.9 to 2.8. In the general simulations,
   where the Chl c2-MGDGs are often near the detection limit, they helped little.
-* Any clustering option should keep one cluster unless held-out samples, or
-  independent data, show the split helps; in-sample fit and in-sample evidence
-  both favour splits that fit noise.
+* In-sample fit and in-sample evidence both favour splits that fit noise, so
+  neither can be used to decide whether a split helps.
 
 Pooled datasets (`validation/clustering/joined.R`, 20 datasets of 120 samples):
 two or three sub-datasets, each with its own ratio matrix drawn independently
 within the published ranges, so ratios differ several-fold between them;
 communities drawn alike or differently in each.
 
-| Sub-datasets, communities | No clusters | `Cluster()` | `cluster_markers()` | Composition + held-out test | True sub-datasets |
+| Sub-datasets, communities | No clusters | `Cluster()` | Marker ratios + held-out test | Composition + held-out test | True sub-datasets |
 | --- | --- | --- | --- | --- | --- |
 | 2, different | 5.8 | 4.9 | 5.8 | 5.0 | 3.5 |
 | 3, different | 5.6 | 4.3 | 5.6 | 4.8 | 3.2 |
@@ -375,12 +374,13 @@ cautious (better in 7, worse in 1) and lost part of the gain. Most of the
 remaining gap to the true sub-datasets comes from assigning samples to the
 wrong cluster.
 
-`cluster_markers()` implements the marker-ratio option this way: k-means on the
-marker log ratios, 5-fold cross-validation (blocks of samples kept together if
-`block` is given), held-out samples assigned to the nearest centre in
-marker-ratio space, and a split kept only if its held-out loss beats one
-cluster by more than `min_se = 2` standard errors. Splits that leave a cluster
-smaller than `min_n` in any training fold are not tested.
+Conclusion: `Cluster()` is kept as it is. It helps when ratios differ
+several-fold between groups of samples (pooled regions or cruises), most when
+communities differ too, and costs a little (0.1 to 0.3 points) when they do not,
+as it always splits. Where the sources are known, fitting them as separate
+clusters should do better still. The marker-ratio option
+(`validation/clustering/cluster_markers.R`) rarely helped and is not in the
+package.
 
 ## Prochlorococcus
 With DV chl a in the data, the DV-carrying class is set to the measured DV chl a

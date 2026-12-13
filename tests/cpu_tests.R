@@ -445,17 +445,3 @@ pro_sd <- function(ps) {
 }
 stopifnot(abs(pro_sd(c(Dvchla = 0.2)) - 0.2) < 0.04, pro_sd(c(Tchla = 0.2)) < 1e-8,
           abs(pro_sd(c(Dvchla = 0.2, Tchla = 0.05)) - 0.2) < 0.04)
-# cluster_markers(): one cluster without usable markers; two regimes found when
-# haptophyte marker ratios shift (data from validation/clustering/fav.R).
-z0 <- suppressMessages(cluster_markers(Sm))
-stopifnot(z0$k == 1L, all(z0$labels == 1L))
-tr <- file.path(if (dir.exists("tests")) "tests" else ".", "data", "two_regimes.csv")
-if (file.exists(tr)) {
-  S2 <- read.csv(tr); F2 <- as.matrix(Fm); F2[F2 > 0] <- 1
-  z2 <- suppressMessages(cluster_markers(S2, F2, kmax = 2, do_matrix_checks = FALSE))
-  stopifnot(z2$k == 2L, min(table(z2$labels)) >= 25, z2$test$gain[2] > 2 * z2$test$gain_se[2])
-}
-# cluster_markers() with a single marker ratio (one feature) runs.
-S1 <- Sp[rep(1:20, 3), intersect(colnames(Sp), colnames(Fm))]
-z1 <- suppressMessages(cluster_markers(S1, kmax = 2, min_n = 20, folds = 3))
-stopifnot(ncol(z1$features) == 1L, z1$k %in% 1:2)

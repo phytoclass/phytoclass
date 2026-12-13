@@ -484,22 +484,3 @@ def test_dv_chla_uncertainty_reaches_prochlorococcus():
     assert abs(pro_sd({"Dvchla": 0.2}) - 0.2) < 0.04
     assert pro_sd({"Tchla": 0.2}) < 1e-8
     assert abs(pro_sd({"Dvchla": 0.2, "Tchla": 0.05}) - 0.2) < 0.04
-
-
-def test_cluster_markers():
-    z = pc.cluster_markers(pc.load_Sm(), verbose=False)
-    assert z["k"] == 1 and (z["labels"] == 1).all()
-    here = os.path.join(os.path.dirname(__file__), "data")
-    S = pd.read_csv(os.path.join(here, "two_regimes.csv"))
-    F = pd.read_csv(os.path.join(here, "Fm_unit.csv"), index_col=0)
-    z = pc.cluster_markers(S, F, kmax=2, do_matrix_checks=False, verbose=False)
-    t = z["test"]
-    assert z["k"] == 2 and np.bincount(z["labels"])[1:].min() >= 25
-    assert t["gain"].iloc[1] > 2 * t["gain_se"].iloc[1]
-
-
-def test_cluster_markers_one_feature():
-    S = pc.load_Sp()
-    S = pd.concat([S[[c for c in S.columns if c in pc.load_Fm().columns]]] * 3, ignore_index=True)
-    z = pc.cluster_markers(S, kmax=2, min_n=20, folds=3, verbose=False)
-    assert z["features"].shape[1] == 1 and z["k"] in (1, 2)

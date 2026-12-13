@@ -1,63 +1,12 @@
-#' Cluster samples by the ratios between a group's own marker pigments
-#'
-#' When a group has two or more marker pigments that no other group in
-#' \code{Fmat} has (in \code{Fm}, 19'-hexanoyloxyfucoxanthin and the Chl
-#' c2-MGDGs of haptophytes), the ratio between them does not depend on how
-#' abundant the group is: it reflects the group's pigment ratios alone. Samples
-#' are clustered (k-means) on the log ratios between such markers, and a split
-#' is kept only if ratio matrices fitted to the clusters predict held-out
-#' samples better than one matrix for all samples. One cluster is the default
-#' outcome.
-#'
-#' Held-out samples are assigned to the nearest cluster centre in marker-ratio
-#' space, so the test never asks which ratio matrix fits them best (which
-#' favours splits even when the ratios are the same everywhere). A split is
-#' kept when its held-out loss is lower than one cluster's by more than
-#' \code{min_se} standard errors (computed over samples); of the splits that
-#' pass, the one with the largest gain is used.
-#'
-#' The approach needs marker pigments that come from one group only, are
-#' detected in most samples, and whose ratio changes with the group's
-#' physiology. In simulations where these held, it recovered two regimes in
-#' 4 of 6 datasets; where the markers were often near the detection limit it
-#' rarely helped. Clustering on pigment composition (\code{Cluster()}) groups
-#' similar communities rather than similar ratios, and was less accurate than no
-#' clustering in most simulations (see \code{inst/SOLVERS.md}).
-#'
-#' @param S Sample data, as for \code{simulated_annealing()}.
-#' @param Fmat Pigment matrix (default as in \code{simulated_annealing()}).
-#' @param kmax Largest number of clusters tried.
-#' @param min_n Smallest cluster allowed (samples).
-#' @param folds Number of cross-validation folds.
-#' @param block Optional grouping of samples (e.g. station or cruise) kept
-#'   together in one fold, so that held-out samples are not near-copies of
-#'   training samples.
-#' @param min_detect Fraction of samples in which a marker must be detected
-#'   (above \code{detection_limit}) to be used.
-#' @param detection_limit Detection limit, one number or a named vector by pigment.
-#' @param min_se Gain in held-out loss, in standard errors, needed to keep a split.
-#' @param do_matrix_checks Run \code{Matrix_checks()} first, as in
-#'   \code{simulated_annealing()}.
-#' @param weight.upper.bound,tchla_weight Pigment weights, as in
-#'   \code{simulated_annealing()}.
-#' @param seed Random seed for folds and k-means.
-#' @return A list with \code{labels} (one per row of \code{S}, for the
-#'   \code{clusters} argument of \code{simulated_annealing()}), \code{k},
-#'   \code{test} (held-out loss, gain over one cluster and its standard error
-#'   for each k), \code{features} (the marker log ratios) and
-#'   \code{markers} (the pigments used, by group). With no usable markers, one
-#'   cluster and a message.
-#' @export
-#' @examples
-#' \donttest{
-#' z <- cluster_markers(Sp, kmax = 2, min_n = 8, folds = 4)
-#' z$test
-#' }
+# Marker-ratio clustering with a held-out test (exploratory; not part of the package).
+# k-means on log ratios between marker pigments only one group has; a split is kept
+# only if its ratio matrices predict held-out samples better than one matrix by more
+# than min_se standard errors. Needs phytoclass >= 3.0.0.9010 internals.
 cluster_markers <- function(S, Fmat = NULL, kmax = 3L, min_n = 25L, folds = 5L, block = NULL,
                             min_detect = 0.8, detection_limit = 0, min_se = 2,
                             do_matrix_checks = TRUE, weight.upper.bound = 30, tchla_weight = 1,
                             seed = 1L) {
-  prep <- sa_new_prepare(S, Fmat, do_matrix_checks, NULL, detection_limit)
+  prep <- phytoclass:::sa_new_prepare(S, Fmat, do_matrix_checks, NULL, detection_limit)
   n <- nrow(prep$S)
   one <- function(msg, markers = list(), features = NULL, test = NULL) {
     if (!is.null(msg)) message(msg)
@@ -69,7 +18,7 @@ cluster_markers <- function(S, Fmat = NULL, kmax = 3L, min_n = 25L, folds = 5L, 
                       round(100 * min_detect), "% of samples; one cluster.")))
   markers <- attr(X, "markers")
   if (n < 2L * min_n) return(one("Too few samples for two clusters of min_n; one cluster.", markers, X))
-  w <- sa_new_weights(prep, weight.upper.bound, tchla_weight)
+  w <- phytoclass:::sa_new_weights(prep, weight.upper.bound, tchla_weight)
   if (is.null(block)) block <- seq_len(n)
   if (length(block) != n) stop("block needs one value per row of S.")
   ub <- unique(block)
@@ -88,7 +37,7 @@ cluster_markers <- function(S, Fmat = NULL, kmax = 3L, min_n = 25L, folds = 5L, 
     s <- apply(X[tr, , drop = FALSE], 2L, stats::sd)
     s[!is.finite(s) | s == 0] <- 1
     Z <- sweep(sweep(X, 2L, mu), 2L, s, "/")
-    ev <- pigment_evaluator(prep$S_norm[te, , drop = FALSE], w, "varpro", sum(te))
+    ev <- phytoclass:::pigment_evaluator(prep$S_norm[te, , drop = FALSE], w, "varpro", sum(te))
     for (k in seq_len(kmax)) {
       if (k > 1L && all(is.na(loss[, k])) && f > 1L) next   # failed in an earlier fold
       if (k == 1L) {
@@ -100,7 +49,7 @@ cluster_markers <- function(S, Fmat = NULL, kmax = 3L, min_n = 25L, folds = 5L, 
           next
         }
       }
-      fit <- suppressMessages(suppressWarnings(fit_pigments_prior(
+      fit <- suppressMessages(suppressWarnings(phytoclass:::fit_pigments_prior(
         prep$S_norm[tr, , drop = FALSE], prep$Fmat, NULL, clusters = lab, do_matrix_checks = FALSE,
         weights = w, anneal = FALSE, widen_bounds = FALSE)))
       Fl <- fit[["F matrix"]]
