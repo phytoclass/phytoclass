@@ -214,12 +214,31 @@ marker's minimum unless `widen_sole_markers = TRUE`.
 | A quarter of true ratios outside (8 datasets) | 6.63 | 3.09 | 3.27 |
 | Based on `Sp` (12 datasets) | 1.72 | 4.04 | 1.72 |
 
-A smaller form of the same bias remains inside the default bounds: a class that
-is nearly absent can only be overestimated, so it tends to take a little
-chlorophyll a from the others. In the `Sp`-based simulations Syn averaged 2.2
-points too high and the diatom plus haptophyte sum about 3 points too low, more
-than its interval allows (36% coverage of nominal 68% intervals for the sum).
-The intervals describe noise and the trade between classes, not this bias.
+With only relative noise in the simulation, a smaller form of the same bias
+remains inside the default bounds. Syn:Zea drifts to about a quarter of its true
+value when Syn is nearly absent, and Syn takes about 2 points of Tchla from the
+diatoms. The cause is the weight cap: trace pigments such as Zea get at most
+weight 30, so a group with a small marker ratio can take chlorophyll a cheaply.
+At the true ratios the abundance fit itself is unbiased (Syn +0.01, diatoms
+-0.26 points).
+
+Raising the cap removes that bias, but only when trace pigments are measured
+without error. Mean error in points of Tchla:
+
+| Simulation | Noise | Cap 30 (default) | Cap 100 | `weighting = "estimate"` |
+| --- | --- | --- | --- | --- |
+| `Sp`-based, 12 datasets | 5% relative | 1.82 | 0.83 | 1.03 |
+| `Sp`-based, 12 datasets | 5% relative + detection limit (sd 0.002) | 1.66 | 2.02 | 2.12 |
+| Random, 8 datasets | 5% relative | 1.56 | 1.55 | 2.27 |
+| Random, 8 datasets | 5% relative + detection limit | 2.72 | 3.55 | 3.16 |
+
+With detection-limit noise, which real HPLC data have, the default cap is best,
+so the defaults are unchanged. Under that noise the `Sp`-based diatom plus
+haptophyte sum has a mean error of 1.9 points and its interval covers the truth
+in 68% of samples (nominal 68%). For data where trace pigments are far above
+the detection limit, a higher `weight.upper.bound` can reduce the bias for
+nearly absent groups. The full validation (scripts, figures, results) is in
+`validation/` on the review branch.
 
 ## Weights (`weighting`)
 `"bounded"` (default) uses inverse-mean weights with Tchla at `tchla_weight`

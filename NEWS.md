@@ -1,3 +1,13 @@
+# phytoclass 3.0.0.9004 (development)
+
+* No change to the fitting code. Validation scripts, figures and results added
+  in `validation/` (excluded from the R build): accuracy and calibration on
+  simulated data with relative and detection-limit noise, the `Sp`
+  identifiability test, real-data figures, and an R against Python comparison.
+* `inst/SOLVERS.md`: the remaining bias for nearly absent groups traced to the
+  weight cap on trace pigments. Raising the cap helps only without
+  detection-limit noise, so the defaults are kept.
+
 # phytoclass 3.0.0.9003 (development)
 
 * Bound widening no longer lowers the minimum of a class's only marker pigment
