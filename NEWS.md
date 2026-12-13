@@ -1,3 +1,39 @@
+# phytoclass 3.0.0.9000 (development)
+* Uncertainty is reported as one standard deviation by default
+  (`level = 0.6827`); `Class abundances sd` and the sd of each ratio
+  (`F interval$sd`) are returned. Use `level = 0.95` for 95% intervals.
+* `simulated_annealing()` returns `F_mat_iter` and `converge_plot`, the pigment
+  ratios through the annealing, as `simulated_annealing_old()` does; the
+  marginal-likelihood trace is now `prior_plot`.
+
+## Major changes (new solver)
+* `simulated_annealing()` now uses a new solver: the pigment ratios are found
+  by a deterministic gradient search, with class abundances solved by
+  non-negative least squares for each candidate ratio matrix (variable
+  projection), and simulated annealing tunes a Gaussian prior on the log
+  ratios, scored by marginal likelihood. Inputs and outputs are unchanged,
+  plus `Weighted RMSE`, `F interval`, `prior`, `score`, `bounds` and, with
+  `uncertainty = TRUE`, `Class abundances lower` and `upper`.
+* The original algorithm is available as `simulated_annealing_old()`.
+  `simulated_annealing_new()`, the name used in earlier development versions,
+  remains as an alias of `simulated_annealing()`.
+
+## New features
+* Ratio bounds that the fit presses against are widened when this raises the
+  marginal likelihood (`widen_bounds`, `max_widen`, `widen_factor`,
+  `widen_threshold`).
+* Posterior intervals for ratios and class abundances (`uncertainty = TRUE`).
+* `chemtax()`: a CHEMTAX-style method (steepest descent from seed ratios, ratio
+  limits, randomised starts) on the same data preparation, for comparison.
+* `fit_pigments()` and `fit_pigments_prior()` expose the solvers directly;
+  `method = "gpu"` runs a batched exact solver through CuPy.
+* `compare_models()` compares class sets by approximate marginal likelihood.
+* Clusters with more than `anneal_subsample` samples have the prior annealed on
+  a subsample, which keeps large datasets fast.
+* An equivalent Python package with the same functions.
+
+See `inst/SOLVERS.md` for the methods and test results.
+
 # phytoclass 3.0.0
 ## Functionality-breaking change
 Previous version performed "major pigment" checks using a set of hard-coded

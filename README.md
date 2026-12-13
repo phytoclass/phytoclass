@@ -6,8 +6,13 @@ The phytoclass package uses non-negative matrix factorization and
 simulated annealing to determine the chl a concentrations of different
 phytoplankton groups from pigment concentrations.
 
-The main function is ‘Simulated annealing’. This can be used in
-conjuction with the cluster function, which clusters larger datasets. To
+The main function is `simulated_annealing()`. From version 3.0.0.9000 it
+finds the pigment ratios with a fast, repeatable gradient search and uses
+simulated annealing to tune a prior on the ratios, which makes it faster and
+more accurate, and it can report uncertainty (`uncertainty = TRUE`). The
+original algorithm is available as `simulated_annealing_old()`, and
+`chemtax()` provides a CHEMTAX-style method for comparison. These can be used
+in conjuction with the cluster function, which clusters larger datasets. To
 understand how to use your own matrices instead of the default dataset,
 please see the example in the vignette.
 
