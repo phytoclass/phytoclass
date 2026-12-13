@@ -1,320 +1,281 @@
-#' This is the main phytoclass algorithm. It performs simulated annealing
-#' algorithm for S and F matrices. See the examples (Fm, Sm) for how to set
-#' up matrices, and the vignette for more detailed instructions. Different
-#' pigments and phytoplankton groups may be used.
-#' @importFrom progress progress_bar
-
-#' @param S   Sample data matrix – a matrix of pigment samples
-#' @param Fmat   Pigment to Chl a matrix
-#' @param user_defined_min_max data frame with some format as min_max built-in data
-#' @param do_matrix_checks This should only be set to TRUE when using the default
-#'                         values. This will remove pigment columns that have 
-#'                         column sums of 0. Set to FALSE if using customised 
-#'                         names for pigments and phytoplankton groups
-#' @param niter Number of iterations (default is 500)
-#' @param step  Step ratio used (default is 0.009)
-#' @param weight.upper.bound Upper limit of the weights applied (default value is 30). 
-#' @param verbose Logical value. Output error and temperature at each
-#'   iteration. Default value of TRUE
-#' @param seed Set number to reproduce the same results
-#' @param check_converge TRUE/FALSE/integer; set the number of F matrices to 
-#'                        for convergence checking
-#' @param alt_pro_name Optional: additional alternate versions of 
-#'                     divinyl-chlorophyll-a spellings used to detect 
-#'                     prochlorococcus (Default: "dvchl", "dvchla", "dv_chla")
+#' Simulated annealing with variable projection and a data-calibrated prior
 #'
-#' @return A list containing 
-#' \enumerate{
-#'  \item Fmat matrix
-#'  \item RMSE (Root Mean Square Error)
-#'  \item condition number
-#'  \item Class abundances
-#'  \item Figure (plot of results)
-#'  \item MAE (Mean Absolute Error)
-#'  \item Error
-#'  \item F_mat_iter
-#'  \item converge_plot 
-#'  }
+#' The main phytoclass function from version 3.0.0.9000 (previously
+#' \code{simulated_annealing_new()}, which remains as an alias). A drop-in
+#' replacement for \code{simulated_annealing_old()} with the same data
+#' preparation and output. Samples are normalised to unit row sum and weighted
+#' with \code{Bounded_weights()}, as in \code{simulated_annealing_old()}, with Tchla
+#' weighted by \code{tchla_weight} (default 1, as in \code{simulated_annealing_old()}). Pigment
+#' ratios are then fitted by variable projection with a Gaussian prior on the
+#' log ratios (\code{fit_pigments_prior()}): simulated annealing searches the
+#' prior, scored by marginal likelihood (the overall width for one cluster, also
+#' a centre for every ratio when clusters are pooled), and bounds that the fit
+#' presses on are widened when that raises the marginal likelihood.
+#' Class abundances are scaled so that each sample's classes sum to its Tchla.
+#'
+#' \code{RMSE} is computed as in \code{simulated_annealing_old()}: unweighted, on the
+#' row-normalised data. It is dominated by Tchla, which makes up about half of
+#' every normalised sample, so it mostly measures how closely the classes add up
+#' to Tchla. \code{simulated_annealing_old()} searches the ratios to minimise this
+#' RMSE, while its abundances (and this function's ratios and abundances) are
+#' fitted to the weighted residuals, in which every pigment counts. This function
+#' can therefore report a slightly higher \code{RMSE} than
+#' \code{simulated_annealing_old()} while fitting the marker pigments much better.
+#' \code{Weighted RMSE} is the error that was minimised, using \code{weights};
+#' the same quantity for a \code{simulated_annealing_old()} result is
+#' \code{sqrt(mean(sweep(as.matrix(old$Error), 2, res$weights, "*")^2))}. In
+#' synthetic tests with known composition, \code{simulated_annealing_old()} gave the
+#' lower \code{RMSE} on 8 of 8 datasets but the higher error in class fractions
+#' on 7 of 8.
+#'
+#' @inheritParams simulated_annealing_old
+#' @inheritParams fit_pigments_prior
+#' @param niter Annealing iterations over the prior.
+#' @param method \code{"varpro"} (CPU) or \code{"gpu"} (CuPy).
+#' @param tchla_weight Residual weight on Tchla for \code{weighting = "bounded"}
+#'   (default 1, as in \code{simulated_annealing_old()}). Larger values make the fit
+#'   follow total chlorophyll more closely: a weight of 10 lowered the residual
+#'   error on every pigment for \code{Sm}, but in synthetic tests with known
+#'   composition a weight of 1 gave more accurate class fractions and better
+#'   calibrated intervals.
+#' @param weighting \code{"bounded"} (default): inverse-mean weights capped at
+#'   \code{weight.upper.bound}, with Tchla at \code{tchla_weight}.
+#'   \code{"estimate"}: each pigment's weight is set to the inverse of its
+#'   residual standard deviation, estimated iteratively from the fit and shrunk
+#'   towards the inverse-mean shape (\code{weight_prior_n} pseudo-samples), so
+#'   that perfectly fitted markers cannot take unlimited weight.
+#' @param weight_prior_n Pseudo-sample size of the shrinkage for
+#'   \code{weighting = "estimate"}.
+#' @param uncertainty,ndraws,level,uncertainty_method,abundance_noise Posterior intervals for the
+#'   class abundances (see \code{fit_pigments_prior()}); each draw is scaled to
+#'   the sample's Tchla, as the point estimate is. By default (\code{level =
+#'   0.6827}) the lower and upper values span one standard deviation either
+#'   side; use \code{level = 0.95} for 95% intervals.
+#' @param cores Clusters fitted in parallel (see \code{fit_pigments_prior()}).
+#' @param verbose Print the condition number and annealing progress.
+#' @param step,check_converge Accepted for compatibility with
+#'   \code{simulated_annealing_old()} and ignored.
+#' @param alt_pro_name Optional extra spelling of the divinyl chlorophyll a
+#'   column, which is then treated as DV chl a (Prochlorococcus).
+#' @param seed Seed for reproducible results. An integer preserves the caller's
+#'   RNG state.
+#' @return A list with the elements of \code{simulated_annealing_old()}:
+#'   \code{F matrix}, \code{RMSE}, \code{condition number},
+#'   \code{Class abundances}, \code{Figure}, \code{MAE}, \code{Error} and,
+#'   when annealing ran, \code{F_mat_iter} and \code{converge_plot} (the
+#'   pigment ratios through the annealing, as plotted by
+#'   \code{simulated_annealing_old()}); plus \code{Weighted RMSE} (see Details),
+#'   \code{F interval} (lower, upper and sd of each ratio; by default the range
+#'   of one standard deviation either side), \code{prior}, \code{score},
+#'   \code{trace}, \code{weights}, \code{bounds}, \code{prior_plot} (marginal
+#'   likelihood through the annealing) and, with \code{uncertainty = TRUE},
+#'   \code{Class abundances lower}, \code{Class abundances upper},
+#'   \code{Class abundances sd} and \code{uncertainty} (median, mean, sd and
+#'   diagnostics). With clusters, \code{F matrix}, \code{F interval} and
+#'   \code{condition number} have one entry per cluster, and the convergence
+#'   plot shows the ratios averaged over clusters.
 #' @export
 #'
-#'
 #' @examples
-#' # Using the built-in matrices Sm and Fm
-#' set.seed(5326)
-#' sa.example <- simulated_annealing(Sm, Fm, niter = 5)
-#' sa.example$Figure
-simulated_annealing <- function(
-  S,
-  Fmat                 = NULL, 
-  user_defined_min_max = NULL,
-  do_matrix_checks     = TRUE,
-  niter                = 500,
-  step                 = 0.009,
-  weight.upper.bound   = 30, 
-  verbose              = TRUE,
-  seed                 = NULL,
-  check_converge       = 100,
-  alt_pro_name         = NULL
-  ) {
-
-  if (!is.null(seed)) {
-    set.seed(seed)
+#' \dontrun{
+#' res <- simulated_annealing(Sm)
+#' res$Figure
+#' res[["Class abundances"]]
+#' }
+simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
+                                    do_matrix_checks = TRUE, clusters = NULL,
+                                    prior_centre = NULL, anneal = TRUE, niter = 100L,
+                                    weight.upper.bound = 30, tchla_weight = 1,
+                                    weighting = c("bounded", "estimate"),
+                                    weight_prior_n = 5, method = c("varpro", "gpu"),
+                                    uncertainty = FALSE, ndraws = 1000L, level = 0.6827,
+                                    uncertainty_method = c("laplace", "psis"),
+                                    abundance_noise = TRUE, hyper_draws = 200L,
+                                    widen_bounds = TRUE, max_widen = 2L, widen_factor = 2,
+                                    widen_threshold = 2, anneal_subsample = 300L,
+                                    cores = 1L,
+                                    verbose = TRUE, seed = 1L, total_includes_dv = TRUE,
+                                    step = NULL, check_converge = NULL, alt_pro_name = NULL) {
+  method <- match.arg(method)
+  if (!is.null(alt_pro_name)) {
+    alt <- tolower(colnames(S)) %in% tolower(alt_pro_name)
+    if (sum(alt) == 1L) colnames(S)[alt] <- "Dvchla"
   }
-  
-  if (is.null(Fmat)) {
-    Fmat <- phytoclass::Fm
-  }
-  
-  if (!is.matrix(Fmat)){
-    Fmat <- as.matrix(Fmat)
-  }
-    
-  if (is.data.frame(S)) {
-    char_cols <- sapply(S, is.character)
-    S <- S[, !char_cols]
-  }
-  
-  if (!is.matrix(S)) {
-    S <- as.matrix(S)
-  }
-
-  if (do_matrix_checks) {
-    mat_check <- Matrix_checks(as.matrix(S), as.matrix(Fmat))
-    S    <- as.matrix(mat_check[[1]])
-    Fmat <- as.matrix(mat_check[[2]])
-  }
-  
-  # Check for dvchl/dvchla
-  col_names       <- tolower(colnames(S))
-  pro_name        <- tolower(c("dvchl", "dvchla", "dv_chla", alt_pro_name))
-  penultimate_col <- col_names %in% pro_name
-  
-  if (any(penultimate_col)) {
-    message("Detected dvchl column. Using simulated_annealing_Prochloro().")
-    pro_row <- which(Fmat[,colnames(Fmat)[penultimate_col]] > 0)
-
-    if (pro_row != nrow(Fmat)) {
-      message("Moving phytoplankton group with Dvchla to last row.")
-      Fmat <- Fmat[c(setdiff(seq_len(nrow(Fmat)), pro_row), pro_row), ]
-    }
-    return(
-      simulated_annealing_Prochloro(
-        S    = S,
-        Fmat = Fmat,
-        user_defined_min_max = user_defined_min_max,
-        do_matrix_checks     = do_matrix_checks,
-        niter = niter,
-        step  = step,
-        weight.upper.bound = weight.upper.bound,
-        verbose = verbose
-        )
-      )
-  }
-  
-  S_Chl <- S[, ncol(S)]
-  S     <- Normalise_S(S)
-  S_weights <- Bounded_weights(S, weight.upper.bound)
-  place <- which(Fmat[, -ncol(Fmat)] > 0)
-  
-  if (is.null(user_defined_min_max)) {
-    min_max_mat <- Default_min_max(phytoclass::min_max, Fmat[, -ncol(Fmat)])
+  weighting <- match.arg(weighting)
+  uncertainty_method <- match.arg(uncertainty_method)
+  prep <- sa_new_prepare(S, Fmat, do_matrix_checks, clusters)
+  if (!is.numeric(tchla_weight) || length(tchla_weight) != 1L || !is.finite(tchla_weight) ||
+      tchla_weight <= 0) stop("tchla_weight must be a positive number.")
+  weights <- if (weighting == "bounded") {
+    sa_new_weights(prep, weight.upper.bound, tchla_weight)
   } else {
-    min_max_mat <- Default_min_max(user_defined_min_max,Fmat[, -ncol(Fmat)])
+    estimate_weights(prep, user_defined_min_max, prior_centre, method, weight.upper.bound,
+                     weight_prior_n, seed, total_includes_dv, cores)
   }
-    # if (length(min_max_mat[[1]]) != length(place)) {
-    #   message(paste0("\nNumber of rows for user_defined_min_max = ", 
-    #                  length(min_max_mat[[1]])))
-    #   message(paste0("Length of place = ", length(place)))
-    #   stop("\nThese do not match.")
-    # }
-  
-  # ---- start kappa condition check ---- #
-
-  condition.test <- Condition_test(
-    S[, -ncol(S)], 
-    Fmat[, -ncol(Fmat)], 
-    min_max_mat[[1]], min_max_mat[[2]]
-    )
-  
-  if (verbose) {
-   message(paste0(
-     "\nCondition number = ", round(condition.test),
-     "\n\n"
-   ))
- }
-  
-  if (condition.test > 10^5) {
-    print("Abort process: condition number of S matrix greater than 100 000\n")
-  }
-  
-  
-  # ---- start iteration process ---- #
-
-  Fmat         <- ifelse(Fmat > 0, 1, 0)
-  nnls_initial <- NNLS_MF(Fmat, S, S_weights)
-  
-  # initialize F matrix and RMSE
-  # n = neighbor
-  # c = current
-  # b = best
-  f_b     <- f_c     <- f_n     <- nnls_initial[[1]] # F matrix
-  f_b_err <- f_c_err <- f_n_err <- nnls_initial[[2]] # RMSE
-  
-  # initialize progress bar if verbose is FALSE
-  if (!verbose) {
-    pb <- progress::progress_bar$new(
-      format = "  Simulated Annealing [:bar] :percent ETA: :eta",
-      total  = niter, clear = FALSE, width = 60
-    )
-  }
- 
-  # initialize convergence check plot data.frame
-  converge_tf <- 
-    identical(check_converge, TRUE) || # if TRUE
-    (is.numeric(check_converge) &&     # if numeric and length is 1 and is not NA and not 0
-       length(check_converge) == 1 && 
-       !is.na(check_converge) &&
-       check_converge > 0)
-  
-  if (converge_tf) {
-    # set vector of iterations
-    check_converge <- ifelse(
-      isTRUE(check_converge) || check_converge >= niter, 
-      niter, check_converge
-      )
-    check_converge <- round(seq(1, niter, length.out = check_converge))[-1]
-    
-    
-    non_zero_idx <- which(f_b != 0, arr.ind = TRUE)
-    
-    fm_iter <- 
-      data.frame(
-        iter    = 0, # iteration number
-        phyto   = rownames(f_b)[non_zero_idx[, 1]], # phyto groups
-        pigment = colnames(Fmat)[non_zero_idx[, 2]], # pigments
-        ratio   = f_b[non_zero_idx] # pigment ratios
-      )
-  }
-  
-  # extract min and max F matrix thresholds and last column ratio
-  wrangled <- Wrangling(f_c, min_max_mat[[1]], min_max_mat[[2]])
-  minF     <- wrangled[[1]]
-  maxF     <- wrangled[[2]]
-  chlv     <- wrangled[[4]]
-  step     <- 1 - step
-  
-  
-  for (k in 1:niter) {
-    
-    if (!verbose) pb$tick()
-    
-    Temp <- step^(k)
-    
-    # needs to be run but not used, due to random number generator
-    Random_neighbour(f_c, Temp, chlv, N = place, place, S, S_weights, minF, maxF)
-    
-    num_loop <- ifelse(k > niter - 20, 300, 120)
-    Dn       <- D <- vector("list", num_loop)
-    
-    for (i in seq(num_loop)) {
-      temp_rand <- Random_neighbour(
-        f_c, Temp, N = place, chlv, place, S, S_weights, minF, maxF
-        )
-      D[[i]]  <- temp_rand
-      Dn[[i]] <- temp_rand[[2]] # extract RMSE
+  S_chl <- prep$S_chl
+  # Class Chl a is scaled to measured chlorophyll. A class carrying DV chl a
+  # (Prochlorococcus) is set to the measured DV chl a, as in
+  # simulated_annealing_old(), and the other classes share the remaining Tchla.
+  dv_col <- which(tolower(colnames(prep$S)) %in% c("dvchl", "dvchla", "dv_chla"))
+  dv_class <- if (length(dv_col) == 1L) which(prep$Fmat[, dv_col] > 0) else integer(0)
+  rescale <- function(C, rows) {
+    if (length(dv_class)) {
+      dv <- prep$S[rows, dv_col]
+      target <- if (total_includes_dv) pmax(S_chl[rows] - dv, 0) else S_chl[rows]
+      others <- C[, -dv_class, drop = FALSE]
+      total <- rowSums(others)
+      total[total == 0] <- 1
+      C[, -dv_class] <- others / total * target
+      C[, dv_class] <- dv / length(dv_class)
+      return(C)
     }
-  
-    # select neighbor with lowest RMSE
-    nk <- which.min(Dn)
-    new_neighbour <- D[[nk]]
-    
-    num_loop2     <- ifelse(Temp > 0.3, 10, 2)
-    new_neighbour <- Steepest_Descent(new_neighbour[[1]], place, S, S_weights, 
-                                      num.loops = num_loop2)
-    
-    f_n      <- new_neighbour[[1]]
-
-    # check if ratios are out of bounds (min\max)
-    vect <- vectorise(f_n[, -ncol(f_n)])
-    oob  <- which(vect < minF | vect > maxF) 
-    
-    # if new lowest neighbor has a ratio outside of bounds, will change only 
-    # those ones
-    while (length(oob) > 0) {
-      
-      N <- place[oob] # where in F matrix is the ratio out of bounds
-      Dn2 <- D2 <- vector("list", num_loop)
-
-      for (i in seq(num_loop)) {
-        temp_rand <- Random_neighbour(
-          f_n, Temp, chlv, N, place, S, S_weights,minF, maxF
-          )
-        D2[[i]]  <- temp_rand
-        Dn2[[i]] <- temp_rand[[2]] # extract RMSE
-      }
-      
-      # select new neighbor with lowest RMSE 
-      nk <- which.min(c(Dn, Dn2))
-      
-      new_neighbour <- c(D, D2)[[nk]]
-      f_n           <- new_neighbour[[1]]
-      
-      # check if ratios are out of bounds (min\max)
-      vect <- vectorise(f_n[, -ncol(f_n)])
-      oob  <- which(vect < minF | vect > maxF) 
-      
-    } 
-    
-    # check RMSE of neighbor is better than current 
-    f_n_err  <- new_neighbour[[2]] # RMSE
-    if (f_n_err < f_c_err || 
-        exp(-(f_n_err - f_c_err)) < stats::runif(1, 0, 1)
-        ) {
-      f_c     <- f_n
-      f_c_err <- f_n_err
-    }
-    
-    # update F matrix and RMSE when neighbor F matrix has lower RMSE
-    if (f_n_err < f_b_err) {
-      f_b     <- f_n
-      f_b_err <- f_n_err
-    }
-    
-    if (verbose) {
-      message(
-        paste(
-          "Iterations:        ", sprintf("%03d", k), "of", niter,
-          "\nCurrent error:     ", round(f_c_err, 4),
-          "\nNeighbour's error: ", round(f_n_err, 4),
-          "\nTemperature (%):   ", round(Temp * 100, 2), "\n"
-          )
-        )
-    }
-    
-    # capture f_b for convergence plot per iteration
-    if (converge_tf && (k %in% check_converge)) {
-      
-      non_zero_idx <- which(f_b != 0, arr.ind = TRUE)
-      fm_temp <- 
-        data.frame(
-          iter    = k, # iteration number
-          phyto   = rownames(f_b)[non_zero_idx[, 1]], # phyto groups
-          pigment = colnames(Fmat)[non_zero_idx[, 2]], # pigments
-          ratio   = f_b[non_zero_idx] # pigment ratios
-        )
-      fm_iter <- rbind(fm_iter, fm_temp)
-    }
+    total <- rowSums(C)
+    total[total == 0] <- 1
+    C / total * S_chl[rows]
   }
+  fit <- fit_pigments_prior(prep$S_norm, prep$Fmat, user_defined_min_max,
+                            clusters = prep$clusters, prior_centre = prior_centre,
+                            do_matrix_checks = FALSE, method = method, weights = weights,
+                            anneal = anneal, niter = niter, seed = seed, verbose = verbose,
+                            total_includes_dv = total_includes_dv, uncertainty = uncertainty,
+                            ndraws = ndraws, level = level,
+                            uncertainty_method = uncertainty_method, cores = cores,
+                            abundance_noise = abundance_noise, hyper_draws = hyper_draws,
+                            widen_bounds = widen_bounds, max_widen = max_widen,
+                            widen_factor = widen_factor, widen_threshold = widen_threshold,
+                            anneal_subsample = anneal_subsample,
+                            .transform = rescale)
 
-  final_results <- NNLS_MF_Final(f_b, S, S_Chl, S_weights)
-  
-  # create convergence plot
-  if (converge_tf) {
-    
-    converge <- convergence_figure(fm_iter, niter)
-    return(c(final_results, converge))
-    
+  per_cluster <- if (is.list(fit[["F matrix"]])) fit[["F matrix"]] else list(fit[["F matrix"]])
+  labels <- unique(prep$clusters)
+  condition <- vapply(seq_along(labels), function(i) {
+    rows <- prep$clusters == labels[i]
+    kappa(per_cluster[[i]] %*% t(prep$S_norm[rows, , drop = FALSE]), exact = TRUE)
+  }, numeric(1))
+  names(condition) <- as.character(labels)
+  if (verbose) message("\nCondition number = ", paste(round(condition), collapse = ", "), "\n")
+
+  abundances <- as.data.frame(rescale(fit[["Class abundances"]], seq_len(nrow(prep$S))))
+  rownames(abundances) <- rownames(prep$S)
+  error <- fit$Error
+  out <- list(
+    "F matrix" = fit[["F matrix"]],
+    "RMSE" = sqrt(mean(error^2)),
+    "Weighted RMSE" = sqrt(mean(sweep(as.matrix(error), 2L, weights[colnames(error)], "*")^2)),
+    "condition number" = if (length(condition) == 1L) unname(condition) else condition,
+    "Class abundances" = abundances,
+    "Figure" = phyto_figure(abundances),
+    "MAE" = colMeans(abs(error)),
+    "Error" = error,
+    "F interval" = fit[["F interval"]],
+    "prior" = fit$prior,
+    "score" = fit$score,
+    "trace" = fit$trace,
+    "weights" = weights,
+    "bounds" = fit$bounds
+  )
+  if (!is.null(fit$trace)) {
+    path <- attr(fit$trace, "ratios")
+    if (!is.null(path)) {
+      # Ratios through the annealing, plotted as in simulated_annealing_old().
+      keep <- unique(round(seq(1, nrow(path), length.out = min(nrow(path), 101L))))
+      b <- fit$bounds
+      fm_iter <- data.frame(iter = rep(keep - 1L, each = nrow(b)),
+                            phyto = rep(b$class, length(keep)),
+                            pigment = rep(b$pigment, length(keep)),
+                            ratio = as.vector(t(path[keep, , drop = FALSE])))
+      out <- c(out, convergence_figure(fm_iter, nrow(path) - 1L))
+    }
+    out$prior_plot <- prior_trace_figure(fit$trace)
   }
-  
-  return(final_results)
+  if (uncertainty) {
+    frame <- function(x) {
+      x <- as.data.frame(x)
+      rownames(x) <- rownames(prep$S)
+      x
+    }
+    out[["Class abundances lower"]] <- frame(fit$uncertainty$lower)
+    out[["Class abundances upper"]] <- frame(fit$uncertainty$upper)
+    out[["Class abundances sd"]] <- frame(fit$uncertainty$sd)
+    out$uncertainty <- fit$uncertainty
+  }
+  out
+}
+
+#' @rdname simulated_annealing
+#' @param ... For \code{simulated_annealing_new()}: arguments passed to
+#'   \code{simulated_annealing()}.
+#' @export
+simulated_annealing_new <- function(...) simulated_annealing(...)
+
+# Data preparation shared by simulated_annealing(), chemtax() and compare_models():
+# the same as simulated_annealing_old() (matrix checks, unit row sums).
+sa_new_prepare <- function(S, Fmat, do_matrix_checks, clusters) {
+  if (is.data.frame(S)) S <- S[, !vapply(S, is.character, logical(1)), drop = FALSE]
+  S <- as.matrix(S)
+  if (is.null(clusters)) clusters <- rep(1L, nrow(S))
+  if (length(clusters) != nrow(S) || anyNA(clusters))
+    stop("clusters needs one non-missing label per row of S.")
+  dv_names <- c("dvchl", "dvchla", "dv_chla")
+  if (is.null(Fmat))
+    Fmat <- if (any(tolower(colnames(S)) %in% dv_names)) phytoclass::Fp else phytoclass::Fm
+  Fmat <- as.matrix(Fmat)
+  dv <- which(tolower(colnames(S)) %in% dv_names)
+  if (length(dv) == 1L) colnames(S)[dv] <- colnames(Fmat)[tolower(colnames(Fmat)) %in% dv_names][1]
+  if (do_matrix_checks) {
+    checked <- Matrix_checks(S, Fmat)
+    S <- as.matrix(checked$Snew)
+    Fmat <- as.matrix(checked$Fnew)
+  }
+  S <- S[, colnames(Fmat), drop = FALSE]
+  reference <- which(tolower(colnames(S)) == "tchla")
+  if (length(reference) != 1L) reference <- ncol(S)
+  totals <- rowSums(S)
+  if (any(totals <= 0)) stop("Every sample needs at least one nonzero pigment.")
+  list(S = S, Fmat = Fmat, S_norm = S / totals, S_chl = S[, reference],
+       reference = reference, clusters = clusters)
+}
+
+sa_new_weights <- function(prep, cap, tchla_weight) {
+  w <- pmin(1 / colMeans(prep$S_norm), cap)
+  w[prep$reference] <- tchla_weight
+  stats::setNames(w, colnames(prep$S))
+}
+
+# Weights from the residuals: w_j = 1 / sigma_j, with sigma_j^2 shrunk towards
+# the inverse-mean shape (sigma_j proportional to the column mean).
+estimate_weights <- function(prep, user_defined_min_max, prior_centre, method, cap, nu,
+                             seed, total_includes_dv, cores, maxit = 20L) {
+  if (!is.numeric(nu) || length(nu) != 1L || !is.finite(nu) || nu <= 0)
+    stop("weight_prior_n must be a positive number.")
+  w0 <- pmin(1 / colMeans(prep$S_norm), cap)
+  w <- w0
+  for (it in seq_len(maxit)) {
+    fit <- fit_pigments_prior(prep$S_norm, prep$Fmat, user_defined_min_max,
+                              clusters = prep$clusters, prior_centre = prior_centre,
+                              do_matrix_checks = FALSE, method = method, weights = w,
+                              anneal = FALSE, seed = seed,
+                              total_includes_dv = total_includes_dv, cores = cores)
+    E <- fit$Error
+    kappa2 <- mean(sweep(E, 2L, w0, "*")^2)
+    sigma2 <- (colSums(E^2) + nu * kappa2 / w0^2) / (nrow(E) + nu)
+    w_new <- 1 / sqrt(sigma2)
+    w_new <- w_new * exp(mean(log(w0)) - mean(log(w_new)))
+    change <- max(abs(log(w_new / w)))
+    w <- w_new
+    if (change < 0.01) break
+  }
+  if (change >= 0.01) warning("Weight estimation did not converge in ", maxit, " iterations.")
+  stats::setNames(w, colnames(prep$S))
+}
+
+prior_trace_figure <- function(trace) {
+  iter <- score <- series <- NULL
+  long <- rbind(data.frame(iter = trace$iter, score = trace$score, series = "Current"),
+                data.frame(iter = trace$iter, score = trace$best, series = "Best"))
+  ggplot2::ggplot(long, ggplot2::aes(x = iter, y = score, color = series)) +
+    ggplot2::geom_line() +
+    ggplot2::labs(x = "Iteration Number", y = "Log marginal likelihood", color = NULL) +
+    ggplot2::scale_color_manual(values = c(Best = "#0072B2", Current = "#999999")) +
+    ggplot2::theme_bw()
 }

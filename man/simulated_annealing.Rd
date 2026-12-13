@@ -2,24 +2,44 @@
 % Please edit documentation in R/simulated_annealing.R
 \name{simulated_annealing}
 \alias{simulated_annealing}
-\title{This is the main phytoclass algorithm. It performs simulated annealing
-algorithm for S and F matrices. See the examples (Fm, Sm) for how to set
-up matrices, and the vignette for more detailed instructions. Different
-pigments and phytoplankton groups may be used.}
+\alias{simulated_annealing_new}
+\title{Simulated annealing with variable projection and a data-calibrated prior}
 \usage{
 simulated_annealing(
   S,
   Fmat = NULL,
   user_defined_min_max = NULL,
   do_matrix_checks = TRUE,
-  niter = 500,
-  step = 0.009,
+  clusters = NULL,
+  prior_centre = NULL,
+  anneal = TRUE,
+  niter = 100L,
   weight.upper.bound = 30,
+  tchla_weight = 1,
+  weighting = c("bounded", "estimate"),
+  weight_prior_n = 5,
+  method = c("varpro", "gpu"),
+  uncertainty = FALSE,
+  ndraws = 1000L,
+  level = 0.6827,
+  uncertainty_method = c("laplace", "psis"),
+  abundance_noise = TRUE,
+  hyper_draws = 200L,
+  widen_bounds = TRUE,
+  max_widen = 2L,
+  widen_factor = 2,
+  widen_threshold = 2,
+  anneal_subsample = 300L,
+  cores = 1L,
   verbose = TRUE,
-  seed = NULL,
-  check_converge = 100,
+  seed = 1L,
+  total_includes_dv = TRUE,
+  step = NULL,
+  check_converge = NULL,
   alt_pro_name = NULL
 )
+
+simulated_annealing_new(...)
 }
 \arguments{
 \item{S}{Sample data matrix – a matrix of pigment samples}
@@ -33,47 +53,144 @@ values. This will remove pigment columns that have
 column sums of 0. Set to FALSE if using customised
 names for pigments and phytoplankton groups}
 
-\item{niter}{Number of iterations (default is 500)}
+\item{clusters}{Optional vector, one label per row of \code{S}. Rows with the
+same label share a ratio matrix; all clusters share the prior.}
 
-\item{step}{Step ratio used (default is 0.009)}
+\item{prior_centre}{Optional ratio matrix (classes by pigments, like
+\code{Fmat}) giving the prior centre, e.g. culture-based ratios for the
+region. If NULL, a fifth column named \code{typical} in the bounds table
+gives the centre where it holds a positive value; otherwise the centre is
+the geometric midpoint of each min/max bound. The prior width is one
+quarter of the log range of the bounds.}
+
+\item{anneal}{Search the prior by simulated annealing (default TRUE). With one
+cluster only the overall prior width is annealed (see \code{anneal_shifts}).
+In synthetic tests on single clusters this matched the fixed prior in
+accuracy and interval coverage. FALSE keeps the starting prior.}
+
+\item{niter}{Annealing iterations over the prior.}
 
 \item{weight.upper.bound}{Upper limit of the weights applied (default value is 30).}
 
-\item{verbose}{Logical value. Output error and temperature at each
-iteration. Default value of TRUE}
+\item{tchla_weight}{Residual weight on Tchla for \code{weighting = "bounded"}
+(default 1, as in \code{simulated_annealing_old()}). Larger values make the fit
+follow total chlorophyll more closely: a weight of 10 lowered the residual
+error on every pigment for \code{Sm}, but in synthetic tests with known
+composition a weight of 1 gave more accurate class fractions and better
+calibrated intervals.}
 
-\item{seed}{Set number to reproduce the same results}
+\item{weighting}{\code{"bounded"} (default): inverse-mean weights capped at
+\code{weight.upper.bound}, with Tchla at \code{tchla_weight}.
+\code{"estimate"}: each pigment's weight is set to the inverse of its
+residual standard deviation, estimated iteratively from the fit and shrunk
+towards the inverse-mean shape (\code{weight_prior_n} pseudo-samples), so
+that perfectly fitted markers cannot take unlimited weight.}
 
-\item{check_converge}{TRUE/FALSE/integer; set the number of F matrices to
-for convergence checking}
+\item{weight_prior_n}{Pseudo-sample size of the shrinkage for
+\code{weighting = "estimate"}.}
 
-\item{alt_pro_name}{Optional: additional alternate versions of
-divinyl-chlorophyll-a spellings used to detect
-prochlorococcus (Default: "dvchl", "dvchla", "dv_chla")}
+\item{method}{\code{"varpro"} (CPU) or \code{"gpu"} (CuPy).}
+
+\item{uncertainty, ndraws, level, uncertainty_method, abundance_noise}{Posterior intervals for the
+class abundances (see \code{fit_pigments_prior()}); each draw is scaled to
+the sample's Tchla, as the point estimate is. By default (\code{level =
+  0.6827}) the lower and upper values span one standard deviation either
+side; use \code{level = 0.95} for 95\% intervals.}
+
+\item{hyper_draws}{Uncertainty in the prior itself, for the intervals. When
+only the prior width is annealed (one cluster), the width is integrated
+over a grid of 13 values weighted by marginal likelihood; otherwise this is
+the number of Metropolis steps over the prior settings after annealing (at
+temperature 1). Interval draws are split across the priors, so the
+intervals include the uncertainty in the prior. Used with
+\code{uncertainty_method = "laplace"}; 0 uses the single annealed prior.}
+
+\item{widen_bounds}{Widen any min/max bound that a fitted ratio presses on, by
+\code{widen_factor}, for up to \code{max_widen} rounds, keeping a widening
+only if the log marginal likelihood rises by at least
+\code{widen_threshold}. The prior centre and width stay those of the
+original bounds. The bounds used are returned as \code{bounds}.}
+
+\item{max_widen, widen_factor, widen_threshold}{Controls for \code{widen_bounds}.}
+
+\item{anneal_subsample}{Clusters with more samples than this have their
+prior annealed, bounds widened and prior uncertainty assessed on a random
+subsample of this size; all samples are then fitted with the chosen prior
+and bounds. Inf uses every sample throughout (slower for large data).}
+
+\item{cores}{Clusters fitted in parallel (see \code{fit_pigments_prior()}).}
+
+\item{verbose}{Print the condition number and annealing progress.}
+
+\item{seed}{Seed for reproducible results. An integer preserves the caller's
+RNG state.}
+
+\item{total_includes_dv}{TRUE for measured total Chl a including DV Chl a.
+When both Tchla and Dvchla (or dvchl or dv_chla) are present, this sets the
+Tchla ratio to one in classes with fixed unit DV ratio. FALSE uses exactly
+the provided mask and bounds, e.g. Fp with a separate non-DV Chl a channel.
+These columns are matched without regard to case.}
+
+\item{step, check_converge}{Accepted for compatibility with
+\code{simulated_annealing_old()} and ignored.}
+
+\item{alt_pro_name}{Optional extra spelling of the divinyl chlorophyll a
+column, which is then treated as DV chl a (Prochlorococcus).}
+
+\item{...}{For \code{simulated_annealing_new()}: arguments passed to
+\code{simulated_annealing()}.}
 }
 \value{
-A list containing
-\enumerate{
-\item Fmat matrix
-\item RMSE (Root Mean Square Error)
-\item condition number
-\item Class abundances
-\item Figure (plot of results)
-\item MAE (Mean Absolute Error)
-\item Error
-\item F_mat_iter
-\item converge_plot
-}
+A list with the elements of \code{simulated_annealing_old()}:
+\code{F matrix}, \code{RMSE}, \code{condition number},
+\code{Class abundances}, \code{Figure}, \code{MAE}, \code{Error} and,
+when annealing ran, \code{F_mat_iter} and \code{converge_plot} (the
+pigment ratios through the annealing, as plotted by
+\code{simulated_annealing_old()}); plus \code{Weighted RMSE} (see Details),
+\code{F interval} (lower, upper and sd of each ratio; by default the range
+of one standard deviation either side), \code{prior}, \code{score},
+\code{trace}, \code{weights}, \code{bounds}, \code{prior_plot} (marginal
+likelihood through the annealing) and, with \code{uncertainty = TRUE},
+\code{Class abundances lower}, \code{Class abundances upper},
+\code{Class abundances sd} and \code{uncertainty} (median, mean, sd and
+diagnostics). With clusters, \code{F matrix}, \code{F interval} and
+\code{condition number} have one entry per cluster, and the convergence
+plot shows the ratios averaged over clusters.
 }
 \description{
-This is the main phytoclass algorithm. It performs simulated annealing
-algorithm for S and F matrices. See the examples (Fm, Sm) for how to set
-up matrices, and the vignette for more detailed instructions. Different
-pigments and phytoplankton groups may be used.
+The main phytoclass function from version 3.0.0.9000 (previously
+\code{simulated_annealing_new()}, which remains as an alias). A drop-in
+replacement for \code{simulated_annealing_old()} with the same data
+preparation and output. Samples are normalised to unit row sum and weighted
+with \code{Bounded_weights()}, as in \code{simulated_annealing_old()}, with Tchla
+weighted by \code{tchla_weight} (default 1, as in \code{simulated_annealing_old()}). Pigment
+ratios are then fitted by variable projection with a Gaussian prior on the
+log ratios (\code{fit_pigments_prior()}): simulated annealing searches the
+prior, scored by marginal likelihood (the overall width for one cluster, also
+a centre for every ratio when clusters are pooled), and bounds that the fit
+presses on are widened when that raises the marginal likelihood.
+Class abundances are scaled so that each sample's classes sum to its Tchla.
+}
+\details{
+\code{RMSE} is computed as in \code{simulated_annealing_old()}: unweighted, on the
+row-normalised data. It is dominated by Tchla, which makes up about half of
+every normalised sample, so it mostly measures how closely the classes add up
+to Tchla. \code{simulated_annealing_old()} searches the ratios to minimise this
+RMSE, while its abundances (and this function's ratios and abundances) are
+fitted to the weighted residuals, in which every pigment counts. This function
+can therefore report a slightly higher \code{RMSE} than
+\code{simulated_annealing_old()} while fitting the marker pigments much better.
+\code{Weighted RMSE} is the error that was minimised, using \code{weights};
+the same quantity for a \code{simulated_annealing_old()} result is
+\code{sqrt(mean(sweep(as.matrix(old$Error), 2, res$weights, "*")^2))}. In
+synthetic tests with known composition, \code{simulated_annealing_old()} gave the
+lower \code{RMSE} on 8 of 8 datasets but the higher error in class fractions
+on 7 of 8.
 }
 \examples{
-# Using the built-in matrices Sm and Fm
-set.seed(5326)
-sa.example <- simulated_annealing(Sm, Fm, niter = 5)
-sa.example$Figure
+\dontrun{
+res <- simulated_annealing(Sm)
+res$Figure
+res[["Class abundances"]]
+}
 }

@@ -15,3 +15,4 @@
 
 # non-standard (according to CRAN) documentation files
 CONTRIBUTING.md
+^python$

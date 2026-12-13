@@ -1,9 +1,9 @@
-test_that("simulated_annealing output is the same with same seeds", {
+test_that("simulated_annealing_old output is the same with same seeds", {
   Sm <- phytoclass::Sm
   Fm <- phytoclass::Fm
   
-  out1 <- simulated_annealing(Sm, Fm, niter = 10, seed = 1234, verbose = FALSE)
-  out2 <- simulated_annealing(Sm, Fm, niter = 10, seed = 1234, verbose = FALSE)
+  out1 <- simulated_annealing_old(Sm, Fm, niter = 10, seed = 1234, verbose = FALSE)
+  out2 <- simulated_annealing_old(Sm, Fm, niter = 10, seed = 1234, verbose = FALSE)
   
   # These should match exactly
   expect_true(

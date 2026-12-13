@@ -1,9 +1,9 @@
-test_that("simulated_annealing output changes with different seeds", {
+test_that("simulated_annealing_old output changes with different seeds", {
   Sm <- phytoclass::Sm
   Fm <- phytoclass::Fm
   
-  out1 <- simulated_annealing(Sm, Fm, niter = 10, seed = 1234, verbose = FALSE)
-  out2 <- simulated_annealing(Sm, Fm, niter = 10, seed = 4567, verbose = FALSE)
+  out1 <- simulated_annealing_old(Sm, Fm, niter = 10, seed = 1234, verbose = FALSE)
+  out2 <- simulated_annealing_old(Sm, Fm, niter = 10, seed = 4567, verbose = FALSE)
   
   # Compare class abundances
   expect_false(

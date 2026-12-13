@@ -1,6 +1,6 @@
 Package: phytoclass
 Title: Estimate Chla Concentrations of Phytoplankton Groups
-Version: 3.0.0
+Version: 3.0.0.9000
 Authors@R: c(person(
     "Alexander", "Hayward", role = c("aut", "cre", "cph"), email = "phytoclass@outlook.com"
   ), person(
@@ -26,6 +26,8 @@ Imports:
     dynamicTreeCut,
     ggplot2,
     RcppML,
+    nnls,
+    parallel,
     stats,
     tidyr,
     progress
@@ -41,7 +43,8 @@ Suggests:
     rmarkdown,
     testthat (>= 3.0.0),
     quarto,
-    here
+    here,
+    reticulate
 VignetteBuilder: knitr
 URL: https://github.com/phytoclass/phytoclass/
 BugReports: https://github.com/phytoclass/phytoclass/issues/
