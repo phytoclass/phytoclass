@@ -1,0 +1,213 @@
+library(phytoclass)
+# Recovery with pure and mixed samples. The class-specific pigment ratios are free.
+F <- rbind(A = c(0.35, 0, 1), B = c(0, 0.8, 1))
+colnames(F) <- c("p", "q", "Tchla")
+C <- rbind(c(0,0),c(2,0),c(0,1.3),c(1,1),c(.3,.2))
+S <- C %*% F
+b <- data.frame(class=c("A","B","A","B"), pigment=c("p","q","Tchla","Tchla"),
+                low=c(.1,.2,1,1), high=c(.9,1.1,1,1))
+set.seed(37)
+old <- .Random.seed
+fit <- fit_pigments(S, F, b, weights=c(Tchla=2, q=3, p=1), n_starts=2, chunk_size=2)
+stopifnot(identical(old, .Random.seed), max(abs(fit[["F matrix"]] - F)) < 1e-5,
+          max(abs(fit[["Class abundances"]] - C)) < 1e-5, fit$objective < 1e-10,
+          max(abs(fit$Error - (S - fit[["Class abundances"]] %*% fit[["F matrix"]]))) == 0)
+single <- fit_pigments(S[,c(3,1),drop=FALSE], F[1,c(1,3),drop=FALSE],
+                       b[b$class=="A",], n_starts=1)
+stopifnot(all(is.finite(single$Error)), ncol(single[["Class abundances"]])==1)
+# Fixed and rank-deficient dictionary with several valid allocations.
+dup <- rbind(A=c(p=1,Tchla=1), B=c(p=1,Tchla=1))
+bd <- data.frame(k=c("A","B","A","B"), p=c("p","p","Tchla","Tchla"), l=1,u=1)
+dd <- rbind(c(2,2), c(0,0))
+colnames(dd) <- colnames(dup)
+fixed <- fit_pigments(dd, dup, bd, n_starts=3)
+stopifnot(nrow(fixed$starts)==1L, fixed$objective < 1e-15)
+# Finite-difference the reduced objective with a nonuniform weight vector.
+lo <- hi <- F
+lo[1,1] <- .1
+hi[1,1] <- .9
+eval_fit <- function(x) {
+  f <- F
+  f[1,1] <- x
+  w <- c(1,3,2)
+  design <- t(sweep(f,2,w,"*"))
+  y <- t(sweep(S,2,w,"*"))
+  coef <- phytoclass:::pigment_coefficients(design,crossprod(design),y)
+  rr <- design %*% coef - y
+  c(obj=sum(rr^2)/2, grad=tcrossprod(coef,rr)[1,1]*w[1])
+}
+stopifnot(abs((eval_fit(.4+1e-6)[1]-eval_fit(.4-1e-6)[1])/2e-6-eval_fit(.4)[2]) < 1e-7)
+# Package data and the two DV accounting choices.
+for (inclusive in c(TRUE,FALSE)) {
+  fit <- suppressWarnings(fit_pigments(Sp,Fp,total_includes_dv=inclusive,n_starts=1,maxit=4))
+  stopifnot(is.finite(fit$objective), fit[["F matrix"]]["Pro","Tchla"]==as.numeric(inclusive))
+}
+
+auto <- suppressWarnings(fit_pigments(Sp, n_starts=1, maxit=3))
+stopifnot("Pro" %in% rownames(auto[["F matrix"]]), auto[["F matrix"]]["Pro","Tchla"]==1)
+
+# fit_pigments_prior: shared prior across clusters, RNG preserved, intervals.
+set.seed(11)
+Fp2 <- rbind(A = c(p = .35, q = 0, r = .2, Tchla = 1), B = c(p = 0, q = .8, r = .1, Tchla = 1))
+bp <- data.frame(k = c("A","A","B","B","A","B"), p = c("p","r","q","r","Tchla","Tchla"),
+                 l = c(.1,.05,.2,.02,1,1), u = c(.9,.6,1.1,.4,1,1))
+Cp <- matrix(rgamma(80, 1), 40, 2)
+Sp2 <- Cp %*% Fp2 * exp(rnorm(160, 0, .03))
+colnames(Sp2) <- colnames(Fp2)
+cl <- rep(1:2, each = 20)
+old <- .Random.seed
+pf <- fit_pigments_prior(Sp2, Fp2, bp, clusters = cl, niter = 15)
+stopifnot(identical(old, .Random.seed), is.list(pf[["F matrix"]]), length(pf[["F matrix"]]) == 2L,
+          all(is.finite(pf[["Class abundances"]])), nrow(pf$trace) == 15L,
+          all(pf[["F matrix"]][[1]] >= pf[["F interval"]][[1]]$lower - 1e-12),
+          all(pf[["F matrix"]][[1]] <= pf[["F interval"]][[1]]$upper + 1e-12),
+          max(abs(pf$Error - (Sp2 - rbind(pf[["Class abundances"]][1:20, ] %*% pf[["F matrix"]][[1]],
+                                         pf[["Class abundances"]][21:40, ] %*% pf[["F matrix"]][[2]])))) < 1e-10,
+          max(abs(pf[["Class abundances"]] / rowSums(pf[["Class abundances"]]) - Cp / rowSums(Cp))) < .05)
+single <- fit_pigments_prior(Sp2, Fp2, bp, niter = 15)
+# Annealing runs for a single cluster too, over the prior width only.
+stopifnot(!is.null(single$trace), is.matrix(single[["F matrix"]]), all(single$prior$shift == 0))
+centred <- fit_pigments_prior(Sp2, Fp2, bp, prior_centre = Fp2)
+stopifnot(abs(centred$prior$centre["A", "p"] - .35) < 1e-12)
+
+# simulated_annealing_new: output structure and Tchla closure.
+old <- .Random.seed
+sa_new <- simulated_annealing_new(Sm, verbose = FALSE)
+stopifnot(identical(old, .Random.seed),
+          all(c("F matrix", "RMSE", "condition number", "Class abundances", "Figure",
+                "MAE", "Error") %in% names(sa_new)),
+          is.data.frame(sa_new[["Class abundances"]]),
+          max(abs(rowSums(sa_new[["Class abundances"]]) - Sm[, "Tchla"])) < 1e-10,
+          inherits(sa_new$Figure, "ggplot"))
+
+# ---- 2.3.1.9007 features -------------------------------------------------
+# Uncertainty: intervals bracket the point estimate, both methods run, RNG kept.
+old <- .Random.seed
+u <- simulated_annealing_new(Sm, verbose = FALSE, uncertainty = TRUE, ndraws = 300)
+stopifnot(identical(old, .Random.seed),
+          all(c("Class abundances lower", "Class abundances upper", "uncertainty") %in% names(u)),
+          all(as.matrix(u[["Class abundances"]]) >= as.matrix(u[["Class abundances lower"]]) - 1e-9),
+          all(as.matrix(u[["Class abundances"]]) <= as.matrix(u[["Class abundances upper"]]) + 1e-9),
+          all(u$uncertainty$sd >= 0), u$uncertainty$method == "laplace")
+up <- suppressWarnings(simulated_annealing_new(Sm, verbose = FALSE, uncertainty = TRUE,
+                                               uncertainty_method = "psis", ndraws = 300))
+stopifnot(is.finite(up$uncertainty$k), up$uncertainty$ess > 1)
+# Coverage on a model-generated dataset: most true abundances inside 95% intervals.
+set.seed(3)
+Ft <- rbind(A = c(p = .35, q = 0, r = .2, Tchla = 1), B = c(p = 0, q = .8, r = .1, Tchla = 1))
+bt <- data.frame(k = c("A","A","B","B","A","B"), p = c("p","r","q","r","Tchla","Tchla"),
+                 l = c(.1,.05,.2,.02,1,1), u = c(.9,.6,1.1,.4,1,1))
+Ct <- matrix(rexp(120, 1), 60, 2)
+St <- Ct %*% Ft + matrix(rnorm(240, 0, .01), 60); St[St < 0] <- 0; colnames(St) <- colnames(Ft)
+ft <- fit_pigments_prior(St, Ft, bt, weights = rep(1, 4), uncertainty = TRUE, ndraws = 400, level = 0.95)
+stopifnot(mean(Ct >= ft$uncertainty$lower & Ct <= ft$uncertainty$upper) > 0.8)
+
+# Prochlorococcus: class Chl a equals measured DV chl a; totals equal Tchla.
+p <- simulated_annealing_new(Sp, verbose = FALSE)
+stopifnot(max(abs(p[["Class abundances"]][, "Pro"] - Sp[, "Dvchla"])) < 1e-12,
+          max(abs(rowSums(p[["Class abundances"]]) - Sp[, "Tchla"])) < 1e-10)
+
+# Learned weights: positive, finite, named, and the fit runs with them.
+e <- simulated_annealing_new(Sm, verbose = FALSE, weighting = "estimate")
+stopifnot(all(is.finite(e$weights) & e$weights > 0), !is.null(names(e$weights)))
+
+# A 'typical' column in the bounds table sets the prior centre.
+tt <- bt
+tt$typical <- c(.5, NA, .4, NA, 1, 1)
+fc <- fit_pigments_prior(St, Ft, tt, weights = rep(1, 4))
+stopifnot(abs(fc$prior$centre["A", "p"] - .5) < 1e-12, abs(fc$prior$centre["B", "q"] - .4) < 1e-12,
+          abs(fc$prior$centre["A", "r"] - sqrt(.05 * .6)) < 1e-12)
+
+# Parallel clusters give the same answer as serial ones.
+if (.Platform$OS.type != "windows") {
+  cl3 <- rep(1:3, length.out = nrow(Sm))
+  a1 <- simulated_annealing_new(Sm, clusters = cl3, niter = 5, verbose = FALSE, cores = 1)
+  a2 <- simulated_annealing_new(Sm, clusters = cl3, niter = 5, verbose = FALSE, cores = 2)
+  stopifnot(max(abs(as.matrix(a1[["Class abundances"]]) - as.matrix(a2[["Class abundances"]]))) < 1e-12)
+}
+
+# compare_models: ranks models, probabilities sum to one, a present class is kept.
+set.seed(4)
+C3 <- matrix(rexp(150, 1), 50, 3)
+F3 <- rbind(A = c(p = .35, q = 0, s = 0, Tchla = 1), B = c(p = 0, q = .8, s = 0, Tchla = 1),
+            D = c(p = 0, q = .3, s = .5, Tchla = 1))
+S3 <- C3 %*% F3 * exp(matrix(rnorm(200, 0, .03), 50)); colnames(S3) <- colnames(F3)
+b3 <- data.frame(k = c("A","B","D","D","A","B","D"), p = c("p","q","q","s","Tchla","Tchla","Tchla"),
+                 l = c(.1,.2,.1,.2,1,1,1), u = c(.9,1.1,.6,.9,1,1,1))
+cm <- compare_models(S3, list(all = c("A","B","D"), no_D = c("A","B")), F3, b3,
+                     do_matrix_checks = FALSE)
+stopifnot(cm$model[1] == "all", abs(sum(cm$probability) - 1) < 1e-12, !is.null(attr(cm, "fits")))
+
+# ---- 2.3.1.9009 features -------------------------------------------------
+# Bound widening: a true ratio far above its maximum is reached by widening,
+# and the widened fit explains the data better.
+set.seed(21)
+Fw <- rbind(A = c(p = 1.2, q = 0, Tchla = 1), B = c(p = 0, q = .5, Tchla = 1))
+bw <- data.frame(k = c("A","B","A","B"), p = c("p","q","Tchla","Tchla"),
+                 l = c(.1,.2,1,1), u = c(.4,.9,1,1))
+Cw <- matrix(rexp(80, 1), 40, 2)
+Sw <- Cw %*% Fw * exp(matrix(rnorm(120, 0, .02), 40)); colnames(Sw) <- colnames(Fw)
+fw0 <- fit_pigments_prior(Sw, Fw, bw, weights = rep(1, 3), widen_bounds = FALSE, niter = 10)
+fw1 <- fit_pigments_prior(Sw, Fw, bw, weights = rep(1, 3), niter = 10)
+stopifnot(fw1$bounds$widened[fw1$bounds$class == "A"] >= 1,
+          fw1[["F matrix"]]["A", "p"] > 0.4, fw1$RMSE < fw0$RMSE,
+          fw1$bounds$max[fw1$bounds$class == "A"] == 0.4)
+# No widening when the bounds already contain the answer.
+stopifnot(all(fit_pigments_prior(St, Ft, bt, weights = rep(1, 4), niter = 10)$bounds$widened == 0))
+# Intervals mix over priors after annealing: a weighted grid over the width for
+# one cluster, Metropolis samples of the prior settings with several clusters.
+uh <- fit_pigments_prior(St, Ft, bt, weights = rep(1, 4), niter = 10, uncertainty = TRUE,
+                         ndraws = 200, hyper_draws = 40)
+stopifnot(uh$hyper_samples >= 1, uh$hyper_samples <= 13,
+          all(uh$uncertainty$upper >= uh$uncertainty$lower))
+uh2 <- fit_pigments_prior(rbind(St, St * 1.1), Ft, bt, clusters = rep(1:2, each = nrow(St)),
+                          weights = rep(1, 4), niter = 10, uncertainty = TRUE, ndraws = 200,
+                          hyper_draws = 40)
+stopifnot(uh2$hyper_samples == 30)
+
+# 2.3.1.9010: weighted RMSE reported alongside the unweighted one
+wr <- simulated_annealing_new(Sm, anneal = FALSE, verbose = FALSE)
+stopifnot(abs(wr[["Weighted RMSE"]] - sqrt(mean(sweep(as.matrix(wr$Error), 2, wr$weights[colnames(wr$Error)], "*")^2))) < 1e-12,
+          wr[["Weighted RMSE"]] > wr$RMSE)
+
+# 2.3.1.9010: prior searched on a subsample of large clusters, then all samples refitted
+set.seed(3)
+Sbig <- do.call(rbind, replicate(4, St * exp(matrix(rnorm(length(St), 0, 0.02), nrow(St))), simplify = FALSE))
+fs <- fit_pigments_prior(Sbig, Ft, bt, weights = rep(1, 4), niter = 10, anneal_subsample = 30)
+ff <- fit_pigments_prior(Sbig, Ft, bt, weights = rep(1, 4), niter = 10, anneal_subsample = Inf)
+stopifnot(nrow(fs[["Class abundances"]]) == nrow(Sbig),
+          max(abs(as.matrix(fs[["F matrix"]]) - as.matrix(ff[["F matrix"]]))) < 0.05)
+
+# 2.3.1.9013: CHEMTAX-style comparison method
+ct <- chemtax(Sm, n_runs = 6, keep = 2, maxit = 200)
+stopifnot(abs(rowSums(ct[["Class abundances"]]) - Sm$Tchla) < 1e-8,
+          all(ct$limits$estimate >= ct$limits$lower * (1 - 1e-9) & ct$limits$estimate <= ct$limits$upper * (1 + 1e-9)),
+          sum(ct$runs$averaged) == 2, is.finite(ct[["Weighted RMSE"]]))
+# a seed equal to the truth on exact data is recovered
+Ftrue <- rbind(A = c(p = .35, q = 0, r = .2, Tchla = 1), B = c(p = 0, q = .8, r = .1, Tchla = 1))
+Cx <- matrix(rgamma(80, 1), 40); Sx <- Cx %*% Ftrue; colnames(Sx) <- colnames(Ftrue)
+bx <- data.frame(k = c("A","A","B","B","A","B"), p = c("p","r","q","r","Tchla","Tchla"),
+                 min = c(.1,.05,.2,.02,1,1), max = c(.9,.6,1.1,.4,1,1))
+cx <- chemtax(Sx, (Ftrue > 0) * 1, seed_ratios = Ftrue, user_defined_min_max = bx, do_matrix_checks = FALSE,
+              n_runs = 4, keep = 1, optimizer = "lbfgs")
+stopifnot(max(abs(cx[["F matrix"]] - Ftrue)) < 1e-3)
+ctp <- chemtax(Sp, n_runs = 4, keep = 2, optimizer = "lbfgs")
+stopifnot(isTRUE(all.equal(ctp[["Class abundances"]]$Pro, Sp$Dvchla)))
+
+# 2.3.1.9014: the new solver is simulated_annealing(); the original is simulated_annealing_old()
+a1 <- simulated_annealing(Sm, anneal = FALSE, verbose = FALSE)
+a2 <- simulated_annealing_new(Sm, anneal = FALSE, verbose = FALSE)
+a3 <- simulated_annealing(Sm, anneal = FALSE, verbose = FALSE, step = 0.01, check_converge = 50)
+stopifnot(isTRUE(all.equal(a1[["Class abundances"]], a2[["Class abundances"]])),
+          isTRUE(all.equal(a1[["Class abundances"]], a3[["Class abundances"]])))
+o1 <- suppressMessages(simulated_annealing_old(Sm, Fm, niter = 2, verbose = FALSE, seed = 1))
+stopifnot(abs(rowSums(o1[["Class abundances"]]) - Sm$Tchla) < 1e-8)
+
+# 2.3.1.9015: one-standard-deviation reporting and the original-style convergence plot
+sd1 <- simulated_annealing(Sm, verbose = FALSE, uncertainty = TRUE, ndraws = 200, niter = 10)
+stopifnot(sd1$uncertainty$level == 0.6827,
+          identical(dim(sd1[["Class abundances sd"]]), dim(sd1[["Class abundances"]])),
+          !is.null(sd1[["F interval"]]$sd),
+          all(c("iter", "phyto", "pigment", "ratio") %in% names(sd1$F_mat_iter)),
+          max(sd1$F_mat_iter$iter) == 10, inherits(sd1$converge_plot, "ggplot"),
+          inherits(sd1$prior_plot, "ggplot"))

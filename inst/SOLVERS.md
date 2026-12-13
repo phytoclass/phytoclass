@@ -1,0 +1,190 @@
+Note: from 3.0.0.9000 the new solver is `simulated_annealing()` (formerly
+`simulated_annealing_new()`, kept as an alias), and the original algorithm is
+`simulated_annealing_old()`. Names below follow the new convention.
+
+# Experimental pigment solvers
+Install this source archive with R and the package's usual CRAN dependencies.
+For the CPU version, install the additional CRAN package `nnls`.
+From the folder containing the downloaded archive:
+```r
+install.packages("phytoclass_2.3.1.9009.tar.gz", repos = NULL, type = "source")
+library(phytoclass)
+result <- fit_pigments(Sm)
+result$starts
+result[["Class abundances"]]
+```
+See `?fit_pigments` for weights, ratio bounds, DV chlorophyll accounting and convergence.
+`fit_pigments()` and `fit_pigments_prior()` fit concentrations as supplied, with
+the `Bounded_weights()` formula as default weights. `simulated_annealing()`
+first normalises each sample to unit sum and weights pigments as
+`simulated_annealing_old()` does, and returns the same output structure.
+Legacy functions remain available. No Python environment is required for CPU fits.
+
+## GPU solver for large data (`method = "gpu"`)
+Uses the same profiled objective as the CPU solver. All samples share one Gram
+matrix, so the per-sample NNLS is solved exactly on the GPU with one matrix
+product per class support; L-BFGS-B over the free ratios runs on the CPU.
+Install `reticulate`, then a Python environment with NumPy, SciPy and CuPy
+matching your CUDA version (for example `pip install numpy scipy cupy-cuda12x`),
+and select it with `reticulate::use_python()`.
+```r
+fit <- fit_pigments(S, Fmat, bounds, method = "gpu")
+```
+`options(phytoclass.gpu_dtype = "float32")` halves device memory and suits
+consumer GPUs with slow double precision (class abundances differ from
+double precision by about 0.1% of the largest value).
+`options(phytoclass.gpu_device = "cpu")` runs the same code with NumPy.
+
+For image-scale data, fit the ratios on a representative subsample, then apply
+them to every pixel by fixing min = max at the fitted values. Reuse the
+subsample's weights so every pixel is fitted with the same weighting:
+```r
+fit <- fit_pigments(S[sub, ], Fmat, bounds, method = "gpu")
+Ff <- fit[["F matrix"]]
+nz <- which(Ff > 0, arr.ind = TRUE)
+fixed <- data.frame(class = rownames(Ff)[nz[, 1]], pigment = colnames(Ff)[nz[, 2]],
+                    min = Ff[nz], max = Ff[nz])
+all <- fit_pigments(S, Ff, fixed, weights = fit$weights, method = "gpu")
+```
+Set `PHYTOCLASS_TEST_GPU=true` before R CMD check to run its integration test.
+
+## CHEMTAX-style comparison: `chemtax()` (2.3.1.9013)
+`chemtax()` re-implements the CHEMTAX approach (Mackey et al. 1996) with the
+randomised seeds of Wright et al. (2009) on the same data preparation and
+weights as the other functions: steepest descent on the ratios with NNLS
+abundances, each ratio limited to seed/5 to seed x 5 (`ratio_limit`), 60
+starts randomised +-35% around the seed, and the best 6 ratio matrices
+averaged. Supply literature seed ratios with `seed_ratios`; the default seed is
+the geometric midpoint of each min/max range.
+
+In synthetic tests (12 datasets of 30 samples, 5% noise, true ratios inside
+min_max, the same weights for every method), the error in class fractions was:
+
+| Method | Error | Ratios within 25% | Time |
+| --- | --- | --- | --- |
+| `simulated_annealing_old()` | 2.1% | 69% | 32 s |
+| `simulated_annealing_old()`, ratios scored on the weighted error | 2.1% | 72% | 51 s |
+| `chemtax()`, seed drawn independently of the truth | 5.7% | 36% | 17 s |
+| `simulated_annealing()` | 1.5% | 82% | 11 s |
+
+CHEMTAX's error rose with seed error: 1.9% for seeds typically within x1.3 of
+the true ratios, 2.5% within x1.6, 3.8% within x2.7 and 4.6% for the min/max
+midpoint. Its search was not the limit (more iterations or L-BFGS gave the same
+result): the limits around a poor seed exclude some true ratios. On `Sm` and
+`Sp`, seeds drawn within min_max gave diatom shares from 7% to 50% and 7% to
+80%.
+
+## Run time (2.3.1.9011)
+Almost all of the run time is spent refitting the ratios (L-BFGS over exact
+NNLS) each time annealing proposes a new prior. 2.3.1.9011 cuts it without
+changing the method or its results:
+- a faster NNLS optimality check (no `apply`, `ifelse` or `sweep`);
+- after a bound is widened, the fit restarts from the previous solution and
+  annealing continues from the previous prior for half as many iterations;
+- with one cluster, prior uncertainty for the intervals comes from a weighted
+  grid of 13 prior widths instead of 200 Metropolis steps;
+- clusters with more than `anneal_subsample` samples (default 300) have the
+  prior annealed on a random subsample, then all samples are refitted with the
+  chosen prior and bounds.
+
+On 30 synthetic samples with intervals the run time fell from 42 s to 15 s
+(about 40 s for `simulated_annealing_old()`), with unchanged error (1.6% and 3.0%
+in class fractions with true ratios inside and partly outside min_max) and
+coverage. Without intervals, 1,000 samples take about 1 minute and 10,000
+about 1.5 minutes; intervals add roughly 0.03 s per sample. A fixed prior
+(`anneal = FALSE`) is 3 to 6 times faster still. With many samples the error
+is limited by noise-model bias rather than by the search: the fitted ratios
+reach a lower loss than the true ratios.
+
+## RMSE versus weighted RMSE (2.3.1.9010)
+`RMSE` is computed as in `simulated_annealing_old()`: unweighted, on the
+row-normalised data, so it is dominated by Tchla (about half of every
+normalised sample). `simulated_annealing_old()` searches the ratios to minimise
+this RMSE, while the new methods minimise the weighted error, in which every
+pigment counts, and report it as `Weighted RMSE`. The new methods can therefore
+show a slightly higher `RMSE` while fitting the marker pigments far better. In
+synthetic tests with the true ratios inside min_max, `simulated_annealing_old()`
+gave the lower RMSE on 8 of 8 datasets (0.0057 vs 0.0062) but the higher
+weighted RMSE on 8 of 8 (0.025 vs 0.015) and the larger error in class
+fractions on 7 of 8 (2.3% vs 1.6%).
+
+## Annealing, prior sampling and bound widening (2.3.1.9009 and later)
+- Annealing is always on. With one cluster it searches only the overall prior
+  width; with pooled clusters it also searches a centre for every ratio.
+- With `uncertainty = TRUE`, a Metropolis chain at temperature 1 samples the
+  prior settings after annealing (`hyper_draws`), and the interval draws are
+  split across the sampled priors.
+- Bounds that a fitted ratio presses on are widened by `widen_factor` (default
+  2) for up to `max_widen` rounds (default 2), and a widening is kept only if
+  the log marginal likelihood rises by at least `widen_threshold` (default 2).
+  The prior keeps its original centre and width. `bounds` in the output lists
+  the bounds used.
+
+Synthetic tests (single clusters of 30 samples, 5% noise, 8 datasets each):
+
+| True ratios | Setting | Class-fraction error | 95% coverage |
+| --- | --- | --- | --- |
+| inside bounds | fixed prior, no widening | 0.0153 | 91% |
+| inside bounds | defaults | 0.0156 | 91% |
+| a quarter up to 3x outside | fixed prior, no widening | 0.0648 | 67% |
+| a quarter up to 3x outside | defaults | 0.0298 | 95% |
+
+## Prior on pigment ratios (`fit_pigments_prior`)
+Adds a Gaussian prior on the log ratios, which stops the fit chasing noise in
+directions the data cannot resolve. Simulated annealing searches the prior,
+scoring each candidate by its Laplace-approximated marginal likelihood; with
+several clusters the prior (a centre shift for each ratio and an overall width)
+is learned from all of them.
+```r
+fit <- fit_pigments_prior(S, Fmat, bounds, clusters = Cluster(S)$assignments$Clust)
+fit$prior$centre      # learned prior centre
+fit[["F interval"]]   # approximate 95% bounds on each ratio
+```
+Both `method = "varpro"` and `method = "gpu"` are supported. The GPU path keeps
+each cluster's data on the device; it suits few large clusters, and the CPU is
+faster for many small ones.
+
+## Uncertainty (`uncertainty = TRUE`)
+`simulated_annealing()` and `fit_pigments_prior()` return intervals for
+every class abundance (`Class abundances lower`/`upper`, plus median, mean and
+sd in `uncertainty`). Ratios are drawn from the Laplace approximation at the
+best fit, truncated to the bounds; for each draw the abundances are refitted to
+the fitted pigments plus residual noise (`abundance_noise = TRUE`). In synthetic
+tests, nominal 95% intervals covered the true abundances 92% of the time
+(`uncertainty_method = "laplace"`, default) and 83% with `"psis"` (importance
+reweighting, diagnostic `k` should stay below 0.7).
+
+## Weights (`weighting`)
+`"bounded"` (default) uses inverse-mean weights with Tchla at `tchla_weight`
+(default 1, as in `simulated_annealing_old()`). `"estimate"` sets each pigment's weight to the inverse of its
+residual standard deviation, shrunk towards the inverse-mean shape. In synthetic
+tests, class-fraction errors were: equal noise on all pigments, 0.014 (Tchla
+weight 1), 0.017 (Tchla weight 10), 0.014 (estimated); unequal noise, 0.024,
+0.027 and 0.022.
+
+## Model comparison (`compare_models`)
+Ranks sets of classes by approximate log marginal likelihood with a shared
+noise level. It reliably keeps classes that are present, but can keep an absent
+class and its probabilities are overconfident; treat it as evidence for keeping
+a class rather than proof that one is absent.
+
+## Prochlorococcus
+With DV chl a in the data, the DV-carrying class is set to the measured DV chl a
+and the other classes share the remaining Tchla, as in `simulated_annealing_old()`.
+
+## Parallel clusters
+`cores` fits clusters in parallel with `parallel::mclapply` (not on Windows or
+with `method = "gpu"`). Results are identical to serial runs.
+
+## cuNLS setup (`method = "cunls"`)
+Install the CRAN package `reticulate` and configure it with a Python environment
+containing NumPy, NVIDIA Warp and the cuNLS bindings on a CUDA-capable NVIDIA
+machine. The backend uses the API at NVIDIA cuNLS commit
+`44c7c8938918a8bebc2dc9719e7778a1537ed140`. Follow the
+[upstream build instructions](https://github.com/nvidia-isaac/cuNLS/tree/44c7c8938918a8bebc2dc9719e7778a1537ed140)
+to build and install the Python wheel. Select that interpreter before loading
+the backend, for example with `reticulate::use_python("/path/to/python", required = TRUE)`.
+Then call `fit_pigments(Sm, method = "cunls")`.
+The GPU backend fits the full sparse graph in device memory. It uses a general
+block-sparse linear solver. Its source-package integration test can be enabled
+with the environment variable `PHYTOCLASS_TEST_CUNLS=true` before R CMD check.

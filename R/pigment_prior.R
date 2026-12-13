@@ -1,0 +1,726 @@
+#' Fit pigment ratios with an annealed, data-calibrated prior
+#'
+#' Fits class abundances and pigment ratio matrices by variable projection,
+#' with a Gaussian prior on the log pigment ratios. Simulated annealing searches
+#' the prior itself: a centre shift for each free ratio and an overall prior
+#' width. Each candidate prior is scored by its Laplace-approximated marginal
+#' likelihood, which rewards priors that explain the data without letting the
+#' prior collapse onto noise. When several clusters are supplied they share one
+#' prior, so the prior is learned from all clusters while each keeps its own
+#' ratio matrix.
+#'
+#' @inheritParams fit_pigments
+#' @param clusters Optional vector, one label per row of \code{S}. Rows with the
+#'   same label share a ratio matrix; all clusters share the prior.
+#' @param method \code{"varpro"} (CPU) or \code{"gpu"} (CuPy, see
+#'   \code{fit_pigments}).
+#' @param prior_centre Optional ratio matrix (classes by pigments, like
+#'   \code{Fmat}) giving the prior centre, e.g. culture-based ratios for the
+#'   region. If NULL, a fifth column named \code{typical} in the bounds table
+#'   gives the centre where it holds a positive value; otherwise the centre is
+#'   the geometric midpoint of each min/max bound. The prior width is one
+#'   quarter of the log range of the bounds.
+#' @param anneal Search the prior by simulated annealing (default TRUE). With one
+#'   cluster only the overall prior width is annealed (see \code{anneal_shifts}).
+#'   In synthetic tests on single clusters this matched the fixed prior in
+#'   accuracy and interval coverage. FALSE keeps the starting prior.
+#' @param niter Annealing iterations over the prior.
+#' @param temperature Starting and final annealing temperatures.
+#' @param step Proposal standard deviation for random centre shifts, in prior
+#'   standard deviations.
+#' @param guided Probability that a proposal moves the prior centre towards the
+#'   clusters' current posterior modes instead of a random shift.
+#' @param anneal_subsample Clusters with more samples than this have their
+#'   prior annealed, bounds widened and prior uncertainty assessed on a random
+#'   subsample of this size; all samples are then fitted with the chosen prior
+#'   and bounds. Inf uses every sample throughout (slower for large data).
+#' @param n_starts Starts for each cluster's unpenalised fit: the prior centre
+#'   and \code{n_starts - 1} Halton points within the bounds. The penalised fit
+#'   starts from each of their results and keeps the best.
+#' @param verbose Print progress every 25 iterations.
+#' @param uncertainty Compute posterior intervals for the class abundances and
+#'   ratios.
+#' @param ndraws Posterior draws per cluster for \code{uncertainty}.
+#' @param hyper_draws Uncertainty in the prior itself, for the intervals. When
+#'   only the prior width is annealed (one cluster), the width is integrated
+#'   over a grid of 13 values weighted by marginal likelihood; otherwise this is
+#'   the number of Metropolis steps over the prior settings after annealing (at
+#'   temperature 1). Interval draws are split across the priors, so the
+#'   intervals include the uncertainty in the prior. Used with
+#'   \code{uncertainty_method = "laplace"}; 0 uses the single annealed prior.
+#' @param widen_bounds Widen any min/max bound that a fitted ratio presses on, by
+#'   \code{widen_factor}, for up to \code{max_widen} rounds, keeping a widening
+#'   only if the log marginal likelihood rises by at least
+#'   \code{widen_threshold}. The prior centre and width stay those of the
+#'   original bounds. The bounds used are returned as \code{bounds}.
+#' @param max_widen,widen_factor,widen_threshold Controls for \code{widen_bounds}.
+#' @param anneal_shifts Whether annealing searches a centre shift for every ratio
+#'   as well as the overall prior width. NULL (default): only with more than one
+#'   cluster; with a single cluster, shifting every centre overfits that cluster.
+#' @param level Interval probability. The default, 0.6827, gives the range of
+#'   one standard deviation either side (from the 15.9th to the 84.1th
+#'   percentile of the draws); use 0.95 for 95% intervals.
+#' @param uncertainty_method \code{"laplace"} (default): draws of the log ratios
+#'   from the Laplace approximation at the best fit, truncated to the bounds.
+#'   \code{"psis"}: the same draws reweighted towards the profiled posterior by
+#'   Pareto-smoothed importance sampling (diagnostic \code{k} below 0.7). In
+#'   synthetic tests, nominal 95% intervals for class abundances covered the
+#'   truth 92% of the time with \code{"laplace"} and 83% with \code{"psis"}.
+#' @param abundance_noise Include the sampling noise of each sample's
+#'   abundances for given ratios (a parametric bootstrap of the residuals), as
+#'   well as the uncertainty in the ratios. FALSE gives intervals for the ratio
+#'   uncertainty alone.
+#' @param cores Clusters fitted in parallel with \code{parallel::mclapply}
+#'   (not on Windows, and not with \code{method = "gpu"}).
+#' @param sigma2 Optional residual variance (one value, or one per cluster) in
+#'   place of the estimate from the unpenalised fit. Used by
+#'   \code{compare_models()} so that models share one noise level.
+#' @param .transform Internal: function(C, rows) applied to each draw's
+#'   abundances before the intervals are summarised. Used by
+#'   \code{simulated_annealing()} to scale abundances to Tchla; leave NULL.
+#' @return A list with \code{F matrix} (a matrix, or a list per cluster),
+#'   \code{F interval} (posterior lower, upper and sd of each ratio; by default
+#'   the range of one standard deviation either side),
+#'   \code{Class abundances} in original row order, \code{Error}, \code{RMSE},
+#'   \code{prior} (centre and log-scale sd of the selected prior),
+#'   \code{sigma2} (residual variance per cluster), \code{score} (log marginal
+#'   likelihood of the selected prior, up to a constant), \code{trace},
+#'   \code{weights}, \code{method} and, with \code{uncertainty = TRUE},
+#'   \code{uncertainty}: lower, median and upper bounds, mean and sd of every
+#'   class abundance, with the PSIS diagnostic \code{k} and effective sample size
+#'   per cluster for \code{"psis"}. \code{F interval} then comes
+#'   from the same draws.
+#' @export
+fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = NULL,
+                               clusters = NULL, prior_centre = NULL,
+                               do_matrix_checks = missing(Fmat),
+                               method = c("varpro", "gpu"), weights = NULL,
+                               anneal = TRUE, niter = 100L, temperature = c(1, 0.01),
+                               step = 0.5, guided = 0.5, n_starts = 4L, seed = 1L, maxit = 500L,
+                               chunk_size = NULL, total_includes_dv = TRUE,
+                               verbose = FALSE, uncertainty = FALSE, ndraws = 1000L,
+                               level = 0.6827, uncertainty_method = c("laplace", "psis"),
+                               abundance_noise = TRUE, hyper_draws = 200L,
+                               widen_bounds = TRUE, max_widen = 2L, widen_factor = 2,
+                               widen_threshold = 2, anneal_shifts = NULL,
+                               anneal_subsample = 300L, cores = 1L, sigma2 = NULL,
+                               .transform = NULL) {
+  check <- do_matrix_checks
+  method <- match.arg(method)
+  uncertainty_method <- match.arg(uncertainty_method)
+  for (x in list(niter, n_starts, maxit, ndraws, cores)) {
+    if (length(x) != 1L || !is.numeric(x) || !is.finite(x) || x < 1 || x != floor(x))
+      stop("niter, n_starts, maxit, ndraws and cores must be positive integers.")
+  }
+  if (!is.numeric(level) || length(level) != 1L || level <= 0 || level >= 1)
+    stop("level must be between 0 and 1.")
+  if (!is.numeric(hyper_draws) || length(hyper_draws) != 1L || hyper_draws < 0)
+    stop("hyper_draws must be zero or a positive integer.")
+  if (!is.numeric(max_widen) || length(max_widen) != 1L || max_widen < 0)
+    stop("max_widen must be zero or a positive integer.")
+  if (!is.numeric(widen_factor) || length(widen_factor) != 1L || widen_factor <= 1)
+    stop("widen_factor must be greater than 1.")
+  if (method == "gpu" || .Platform$OS.type == "windows") cores <- 1L
+  plapply <- function(X, FUN) {
+    if (cores > 1L && length(X) > 1L) parallel::mclapply(X, FUN, mc.cores = cores)
+    else lapply(X, FUN)
+  }
+  if (!is.numeric(guided) || length(guided) != 1L || guided < 0 || guided > 1)
+    stop("guided must be a probability.")
+  if (!is.numeric(temperature) || length(temperature) != 2L ||
+      any(!is.finite(temperature) | temperature <= 0))
+    stop("temperature must be two positive numbers.")
+  if (is.null(chunk_size)) chunk_size <- if (method == "gpu") 262144L else 4096L
+  if (is.data.frame(S)) S <- S[, !vapply(S, is.character, logical(1)), drop = FALSE]
+  S <- as.matrix(S)
+  if (is.null(clusters)) clusters <- rep(1L, nrow(S))
+  if (length(clusters) != nrow(S) || anyNA(clusters))
+    stop("clusters needs one non-missing label per row of S.")
+  panel <- pigment_panel(S, Fmat, missing(Fmat), user_defined_min_max, check,
+                         total_includes_dv, weights)
+  S <- panel$S
+  Fmat <- panel$Fmat
+  lower <- panel$lower
+  upper <- panel$upper
+  weights <- panel$weights
+
+  if (!is.null(seed)) {
+    had_seed <- exists(".Random.seed", .GlobalEnv, inherits = FALSE)
+    if (had_seed) saved_seed <- get(".Random.seed", .GlobalEnv)
+    on.exit(if (had_seed) assign(".Random.seed", saved_seed, .GlobalEnv)
+            else if (exists(".Random.seed", .GlobalEnv, inherits = FALSE))
+              rm(".Random.seed", envir = .GlobalEnv), add = TRUE)
+    set.seed(seed)
+  }
+
+  free <- which(upper > lower)
+  m <- length(free)
+  # Log-scale bounds; a zero minimum is floored at 1/1000 of the maximum.
+  lo <- log(pmax(lower[free], 1e-3 * upper[free]))
+  hi <- log(upper[free])
+  mid <- (lo + hi) / 2
+  s0 <- (hi - lo) / 4
+  if (is.null(prior_centre))
+    prior_centre <- typical_centre(if (is.null(user_defined_min_max)) phytoclass::min_max
+                                   else user_defined_min_max, Fmat, free)
+  if (!is.null(prior_centre)) {
+    prior_centre <- as.matrix(prior_centre)
+    if (!all(dim(prior_centre) == dim(Fmat)) && !is.null(dimnames(prior_centre)) &&
+        all(rownames(Fmat) %in% rownames(prior_centre)) &&
+        all(colnames(Fmat) %in% colnames(prior_centre)))
+      prior_centre <- prior_centre[rownames(Fmat), colnames(Fmat), drop = FALSE]
+    partial <- isTRUE(attr(prior_centre, "partial"))
+    given <- prior_centre[free]
+    if (!all(dim(prior_centre) == dim(Fmat)) ||
+        (!partial && (any(!is.finite(given)) || any(given <= 0))))
+      stop("prior_centre needs a positive ratio for every free entry of Fmat.")
+    use <- is.finite(given) & given > 0
+    mid[use] <- pmin(pmax(log(given[use]), lo[use]), hi[use])
+  }
+  build <- function(theta) {
+    F <- lower
+    F[free] <- exp(theta)
+    F
+  }
+
+  labels <- unique(clusters)
+  if (is.null(anneal)) anneal <- TRUE
+  # With one cluster, tuning a centre for every ratio overfits that cluster, so
+  # annealing searches only the overall prior width.
+  if (is.null(anneal_shifts)) anneal_shifts <- length(labels) > 1L
+  if (!is.logical(anneal) || length(anneal) != 1L || is.na(anneal))
+    stop("anneal must be TRUE, FALSE or NULL.")
+  groups <- lapply(labels, function(l) which(clusters == l))
+  units <- lapply(groups, function(rows) {
+    Sc <- S[rows, , drop = FALSE]
+    list(rows = rows, n = length(rows),
+         eval = pigment_evaluator(Sc, weights, method, chunk_size))
+  })
+
+  if (m == 0L) {
+    units <- lapply(units, function(u) c(u, list(theta = numeric(0), sigma2 = NA_real_)))
+    return(prior_result(units, build, S, Fmat, weights, lower, upper, free, mid, s0,
+                        list(delta = numeric(0), logtau = 0), NA_real_, NULL, method,
+                        labels))
+  }
+
+  # Profiled objective in log-ratio space, for a prior (mu, s) or none.
+  objective <- function(u, theta, mu, s, prior) {
+    out <- u$eval(build(theta))
+    g <- out$grad[free] * exp(theta)
+    if (!prior) return(list(f = out$loss, g = g))
+    z <- (theta - mu) / s
+    list(f = out$loss / u$sigma2 + sum(z^2) / 2, g = g / u$sigma2 + z / s)
+  }
+  optimise <- function(u, theta0, mu = NULL, s = NULL, prior = TRUE) {
+    last <- NULL
+    cached <- function(p) {
+      if (is.null(last) || !identical(last$p, p))
+        last <<- c(list(p = p), objective(u, p, mu, s, prior))
+      last
+    }
+    o <- stats::optim(pmin(pmax(theta0, lo), hi), function(p) cached(p)$f,
+                      function(p) cached(p)$g, method = "L-BFGS-B", lower = lo,
+                      upper = hi, control = list(maxit = maxit, factr = 1e5))
+    list(theta = o$par, f = o$value, converged = o$convergence == 0L)
+  }
+  # Hessian of the profiled data loss, by differencing the exact gradient.
+  data_hessian <- function(u, theta) {
+    h <- 1e-4
+    g0 <- objective(u, theta, NULL, NULL, FALSE)$g
+    H <- vapply(seq_len(m), function(j) {
+      e <- numeric(m)
+      e[j] <- if (theta[j] + h <= hi[j]) h else -h
+      (objective(u, theta + e, NULL, NULL, FALSE)$g - g0) / e[j]
+    }, numeric(m))
+    (H + t(H)) / 2
+  }
+  log_det <- function(H) {
+    v <- eigen(H, symmetric = TRUE, only.values = TRUE)$values
+    sum(log(pmax(v, 1e-10 * max(abs(v)))))
+  }
+
+  # Unpenalised fits give each cluster's residual variance and a warm start.
+  # The whole fit (unpenalised starts, penalised fit, prior annealing) for the
+  # current log-ratio bounds lo and hi; rerun after any bound is widened.
+  run_fit <- function(units, warm = NULL, hyper0 = NULL, n_iter = niter) {
+      dof_free <- ncol(S) - nrow(Fmat)
+      if (!is.null(sigma2)) {
+        if (!is.numeric(sigma2) || !length(sigma2) %in% c(1L, length(units)) ||
+            any(!is.finite(sigma2) | sigma2 <= 0)) stop("sigma2 must be positive, one per cluster.")
+        sigma2 <- rep_len(sigma2, length(units))
+      }
+      # Deterministic starts (Halton points within the bounds) so results do not
+      # depend on the random stream and match the Python implementation.
+      halton_starts <- lapply(seq_len(n_starts - 1L), function(i) lo + halton_point(i, m) * (hi - lo))
+      # After a widening, start from the previous solution (still inside the
+      # wider bounds) and the prior centre instead of the full set of starts.
+      starts <- if (is.null(warm)) lapply(units, function(u) c(list(mid), halton_starts))
+                else lapply(warm, function(th) list(th, mid))
+      units <- plapply(seq_along(units), function(i) {
+        u <- units[[i]]
+        best <- NULL
+        u$candidates <- list()
+        for (start in starts[[i]]) {
+          fit <- optimise(u, start, prior = FALSE)
+          u$candidates[[length(u$candidates) + 1L]] <- fit$theta
+          if (is.null(best) || fit$f < best$f) best <- fit
+        }
+        dof <- u$n * dof_free - m
+        if (dof < 1) {
+          warning("Fewer observations than parameters in a cluster; its noise ",
+                  "variance is a rough estimate.")
+          dof <- max(1, u$n * ncol(S) / 2)
+        }
+        u$sigma2 <- if (is.null(sigma2)) max(2 * best$f / dof, .Machine$double.eps) else sigma2[i]
+        u$theta <- best$theta
+        u$H <- NULL
+        u
+      })
+
+      # Score a prior: Laplace log marginal likelihood summed over clusters, plus
+      # a standard normal hyperprior on centre shifts and on log(width) / log(2).
+      score_prior <- function(hyper, units) {
+        mu <- mid + hyper$delta * s0
+        s <- s0 * exp(hyper$logtau)
+        total <- -sum(hyper$delta^2) / 2 - (hyper$logtau / log(2))^2 / 2
+        units <- plapply(units, function(u) {
+          fit <- optimise(u, u$theta, mu, s)
+          if (is.null(u$H) || max(abs(fit$theta - u$H_at)) > 0.1) {
+            u$H <- data_hessian(u, fit$theta)
+            u$H_at <- fit$theta
+          }
+          post <- u$H / u$sigma2 + diag(1 / s^2, m)
+          u$theta <- fit$theta
+          u$post <- post
+          u$score <- -fit$f - log_det(post) / 2 - sum(log(s))
+          u
+        })
+        list(score = total + sum(vapply(units, `[[`, numeric(1), "score")), units = units)
+      }
+
+      score_prior_outer <<- score_prior
+      # Start the penalised fit from both the prior centre and the best
+      # unpenalised fit, and keep the better, so the result does not depend on
+      # which random start won the unpenalised stage.
+      # After a widening, also start from the previous solution under the previous
+      # prior, so a wider round can only start from a solution at least as good.
+      mu0 <- if (is.null(hyper0)) mid else mid + hyper0$delta * s0
+      sd0 <- if (is.null(hyper0)) s0 else s0 * exp(hyper0$logtau)
+      units <- plapply(seq_along(units), function(i) {
+        u <- units[[i]]
+        starts_p <- c(list(mid), u$candidates, if (!is.null(warm)) list(warm[[i]]))
+        fits <- lapply(starts_p, function(th) optimise(u, th, mu0, sd0))
+        u$theta <- fits[[which.min(vapply(fits, `[[`, numeric(1), "f"))]]$theta
+        u$candidates <- NULL
+        u
+      })
+      hyper <- if (is.null(hyper0)) list(delta = numeric(m), logtau = 0) else hyper0
+      current <- score_prior(hyper, units)
+      best <- list(hyper = hyper, state = current)
+      trace <- NULL
+      if (anneal) {
+        temps <- temperature[1] * (temperature[2] / temperature[1])^((seq_len(n_iter) - 1) /
+                                                                       max(1, n_iter - 1))
+        trace <- data.frame(iter = seq_len(n_iter), temperature = temps, score = NA_real_,
+                            accepted = FALSE, best = NA_real_)
+        # Ratios of the current state at each step (mean over clusters), for a
+        # convergence plot like that of simulated_annealing_old().
+        mean_theta <- function(st) Reduce(`+`, lapply(st$units, `[[`, "theta")) / length(st$units)
+        path <- matrix(NA_real_, n_iter + 1L, m)
+        path[1L, ] <- exp(mean_theta(current))
+        for (it in seq_len(n_iter)) {
+          proposal <- hyper
+          if (!anneal_shifts) {
+            proposal$logtau <- min(max(proposal$logtau + stats::rnorm(1, 0, 0.3), log(0.25)),
+                                   log(4))
+          } else if (stats::runif(1) < guided) {
+            # Empirical-Bayes move: shift the centre part of the way towards the
+            # mean of the clusters' current posterior modes.
+            target <- Reduce(`+`, lapply(current$units, `[[`, "theta")) / length(current$units)
+            towards <- (target - (mid + hyper$delta * s0)) / s0
+            proposal$delta <- pmin(pmax(hyper$delta + stats::runif(1, 0.3, 1) * towards, -3), 3)
+          } else {
+            pick <- sample.int(m, min(m, sample.int(3L, 1L)))
+            proposal$delta[pick] <- pmin(pmax(proposal$delta[pick] +
+                                                stats::rnorm(length(pick), 0, step), -3), 3)
+          }
+          if (anneal_shifts && stats::runif(1) < 0.25)
+            proposal$logtau <- min(max(proposal$logtau + stats::rnorm(1, 0, 0.3),
+                                       log(0.25)), log(4))
+          candidate <- score_prior(proposal, current$units)
+          gain <- candidate$score - current$score
+          if (gain >= 0 || stats::runif(1) < exp(gain / temps[it])) {
+            hyper <- proposal
+            current <- candidate
+            trace$accepted[it] <- TRUE
+            if (current$score > best$state$score) best <- list(hyper = hyper, state = current)
+          }
+          trace$score[it] <- current$score
+          trace$best[it] <- best$state$score
+          path[it + 1L, ] <- exp(mean_theta(current))
+          if (verbose && it %% 25L == 0L)
+            message(sprintf("iteration %d  T %.3g  score %.4f  best %.4f", it, temps[it],
+                            current$score, best$state$score))
+        }
+      }
+      if (anneal) attr(trace, "ratios") <- path
+    list(units = units, best = best, trace = trace)
+  }
+  score_prior_outer <- NULL
+  # Search the prior on a random subsample of large clusters (the prior is a
+  # property of the ratios, not of each sample), then refit all samples with the
+  # chosen prior and bounds.
+  if (!is.numeric(anneal_subsample) || length(anneal_subsample) != 1L || anneal_subsample < 30)
+    stop("anneal_subsample must be a number of at least 30 (use Inf for no subsampling).")
+  sigma2_user <- sigma2
+  subsampled <- vapply(units, function(u) u$n > anneal_subsample, logical(1))
+  base_units <- lapply(units, function(u) {
+    if (u$n <= anneal_subsample) return(u)
+    rows <- u$rows[sort(sample.int(u$n, anneal_subsample))]
+    list(rows = rows, n = length(rows),
+         eval = pigment_evaluator(S[rows, , drop = FALSE], weights, method, chunk_size))
+  })
+  bounds_log <- data.frame(class = rownames(Fmat)[row(Fmat)[free]],
+                           pigment = colnames(Fmat)[col(Fmat)[free]],
+                           min = lower[free], max = upper[free], min_used = exp(lo),
+                           max_used = exp(hi),
+                           widened = 0L, stringsAsFactors = FALSE)
+  previous <- NULL
+  for (round in 0:max_widen) {
+    fit_state <- if (is.null(previous)) run_fit(base_units)
+                 else run_fit(base_units, warm = lapply(previous$state$best$state$units, `[[`, "theta"),
+                              hyper0 = previous$state$best$hyper, n_iter = ceiling(niter / 2))
+    if (!is.null(previous) &&
+        fit_state$best$state$score - previous$state$best$state$score < widen_threshold) {
+      # Widening did not raise the marginal likelihood enough: keep the
+      # previous bounds and fit.
+      lo <- previous$lo
+      hi <- previous$hi
+      bounds_log$widened <- previous$widened
+      fit_state <- previous$state
+      best <- fit_state$best
+      trace <- fit_state$trace
+      break
+    }
+    best <- fit_state$best
+    trace <- fit_state$trace
+    if (!widen_bounds || round == max_widen) break
+    previous <- list(state = fit_state, lo = lo, hi = hi, widened = bounds_log$widened)
+    # Hold the noise variance at its first estimate so scores stay comparable
+    # across widening rounds.
+    if (is.null(sigma2)) sigma2 <- vapply(best$state$units, `[[`, numeric(1), "sigma2")
+    thetas <- do.call(rbind, lapply(best$state$units, `[[`, "theta"))
+    tol <- 1e-6 * (hi - lo)
+    at_lo <- apply(thetas <= rep(lo + tol, each = nrow(thetas)), 2L, any)
+    at_hi <- apply(thetas >= rep(hi - tol, each = nrow(thetas)), 2L, any)
+    if (!any(at_lo | at_hi)) break
+    lo[at_lo] <- lo[at_lo] - log(widen_factor)
+    hi[at_hi] <- hi[at_hi] + log(widen_factor)
+    bounds_log$widened[at_lo | at_hi] <- bounds_log$widened[at_lo | at_hi] + 1L
+    if (verbose) message("Widening ", sum(at_lo | at_hi), " ratio bound(s) hit by the fit.")
+  }
+  if (any(subsampled)) {
+    dof_free <- ncol(S) - nrow(Fmat)
+    full <- lapply(seq_along(units), function(i) {
+      fitted <- best$state$units[[i]]
+      if (!subsampled[i]) return(fitted)
+      u <- units[[i]]
+      if (is.null(sigma2_user)) {
+        u$sigma2 <- 1
+        f0 <- optimise(u, fitted$theta, prior = FALSE)
+        u$sigma2 <- max(2 * f0$f / max(1, u$n * dof_free - m), .Machine$double.eps)
+      } else {
+        u$sigma2 <- rep_len(sigma2_user, length(units))[i]
+      }
+      u$theta <- fitted$theta
+      u$H <- NULL
+      u
+    })
+    best$state <- score_prior_outer(best$hyper, full)
+  }
+  bounds_log$min_used <- exp(lo)
+  bounds_log$max_used <- exp(hi)
+  lower[free] <- pmin(lower[free], exp(lo))
+  upper[free] <- pmax(upper[free], exp(hi))
+  final_theta <- do.call(rbind, lapply(best$state$units, `[[`, "theta"))
+  bounds_log$at_bound <- vapply(seq_len(m), function(j)
+    any(final_theta[, j] <= lo[j] + 1e-6 * (hi[j] - lo[j]) |
+        final_theta[, j] >= hi[j] - 1e-6 * (hi[j] - lo[j])), logical(1))
+  units <- best$state$units
+  mu <- mid + best$hyper$delta * s0
+  s <- s0 * exp(best$hyper$logtau)
+  result <- prior_result(best$state$units, build, S, Fmat, weights, lower, upper, free,
+                         mu, s, best$hyper, best$state$score, trace, method, labels)
+  result$bounds <- bounds_log
+
+  # Uncertainty over the prior itself: after annealing, a Metropolis chain at
+  # temperature 1 samples the prior settings in proportion to their marginal
+  # likelihood (symmetric random-walk moves only). Interval draws then mix over
+  # these priors, so the intervals carry the uncertainty in the prior that a
+  # single annealed choice would hide.
+  hyper_states <- list(list(mu = mu, s = s, units = best$state$units))
+  hyper_weights <- 1
+  if (uncertainty && anneal && hyper_draws > 0 && uncertainty_method == "laplace" && !anneal_shifts) {
+    # One hyperparameter (the prior width): integrate over it on a grid instead
+    # of sampling it, weighting each width by its marginal likelihood.
+    grid <- seq(log(0.25), log(4), length.out = 13L)
+    states <- lapply(grid, function(lt) {
+      h <- best$hyper
+      h$logtau <- lt
+      st <- score_prior_outer(h, best$state$units)
+      list(mu = mid + h$delta * s0, s = s0 * exp(lt), units = st$units, score = st$score)
+    })
+    sc <- vapply(states, `[[`, numeric(1), "score")
+    w <- exp(sc - max(sc))
+    keep <- w / sum(w) > 1e-3
+    hyper_states <- states[keep]
+    hyper_weights <- w[keep] / sum(w[keep])
+    result$hyper_samples <- length(hyper_states)
+  } else if (uncertainty && anneal && hyper_draws > 0 && uncertainty_method == "laplace") {
+    reflect3 <- function(x, a, b) {
+      x <- ifelse(x < a, 2 * a - x, x)
+      ifelse(x > b, 2 * b - x, x)
+    }
+    hyper <- best$hyper
+    current <- best$state
+    hyper_states <- list()
+    burn <- floor(hyper_draws / 4)
+    for (it in seq_len(hyper_draws)) {
+      proposal <- hyper
+      if (anneal_shifts) {
+        pick <- sample.int(m, min(m, sample.int(3L, 1L)))
+        proposal$delta[pick] <- reflect3(proposal$delta[pick] +
+                                           stats::rnorm(length(pick), 0, step / 2), -3, 3)
+      }
+      if (!anneal_shifts || stats::runif(1) < 0.25)
+        proposal$logtau <- reflect3(proposal$logtau + stats::rnorm(1, 0, 0.15),
+                                    log(0.25), log(4))
+      candidate <- score_prior_outer(proposal, current$units)
+      if (log(stats::runif(1)) < candidate$score - current$score) {
+        hyper <- proposal
+        current <- candidate
+      }
+      if (it > burn)
+        hyper_states[[length(hyper_states) + 1L]] <- list(
+          mu = mid + hyper$delta * s0, s = s0 * exp(hyper$logtau), units = current$units)
+    }
+    result$hyper_samples <- length(hyper_states)
+  }
+  if (uncertainty) {
+    seeds <- sample.int(.Machine$integer.max, length(labels))
+    transform <- if (is.null(.transform)) function(C, rows) C else .transform
+    probs <- c((1 - level) / 2, 0.5, (1 + level) / 2)
+    per <- plapply(seq_along(best$state$units), function(i) {
+      u <- best$state$units[[i]]
+      set.seed(seeds[i])
+      # Split the draws across the sampled priors (one prior without annealing).
+      pick <- if (length(hyper_states) == 1L) rep(1L, ndraws)
+              else sample.int(length(hyper_states), ndraws, replace = TRUE,
+                              prob = if (length(hyper_weights) > 1L) hyper_weights else NULL)
+      parts <- lapply(sort(unique(pick)), function(j) {
+        h <- hyper_states[[j]]
+        uj <- h$units[[i]]
+        nj <- sum(pick == j)
+        log_post <- function(th) {
+          o <- objective(uj, th, h$mu, h$s, TRUE)
+          list(lp = -o$f, grad = -o$g)
+        }
+        d <- ratio_draws(uj$theta, uj$post, log_post, lo, hi, max(nj, 10L), uncertainty_method,
+                         floor = min(1 / h$s^2))
+        keep <- if (uncertainty_method == "psis") resample_index(d$weights)[seq_len(nj)]
+                else seq_len(nj)
+        list(theta = d$theta[keep, , drop = FALSE], k = d$k, ess = d$ess,
+             reflected = isTRUE(d$reflected))
+      })
+      theta <- do.call(rbind, lapply(parts, `[[`, "theta"))
+      draws <- list(k = max(vapply(parts, `[[`, numeric(1), "k")),
+                    ess = sum(vapply(parts, `[[`, numeric(1), "ess")),
+                    reflected = any(vapply(parts, `[[`, logical(1), "reflected")))
+      # Abundances per draw, in blocks of samples to bound memory.
+      k <- nrow(Fmat)
+      block <- max(1L, floor(5e6 / (k * ndraws)))
+      starts <- seq.int(1L, u$n, by = block)
+      summary <- lapply(starts, function(first) {
+        rows_local <- seq.int(first, min(first + block - 1L, u$n))
+        rows <- u$rows[rows_local]
+        ev <- if (length(starts) == 1L) u$eval
+              else pigment_evaluator(S[rows, , drop = FALSE], weights, method, chunk_size)
+        noise_sd <- sqrt(u$sigma2)
+        obs_w <- t(sweep(S[rows, , drop = FALSE], 2L, weights, "*"))
+        X <- vapply(seq_len(ndraws), function(d) {
+          F <- build(theta[d, ])
+          C <- ev(F, collect = TRUE)$C
+          if (abundance_noise) {
+            # Parametric bootstrap of each sample given this ratio matrix:
+            # refit the abundances to the fitted pigments plus residual noise.
+            design <- t(sweep(F, 2L, weights, "*"))
+            y <- design %*% t(C) + noise_sd * matrix(stats::rnorm(length(obs_w)), nrow(obs_w))
+            C <- t(pigment_coefficients(design, crossprod(design), y))
+          }
+          as.vector(transform(C, rows))
+        }, numeric(length(rows) * k))
+        X <- matrix(X, ncol = ndraws)
+        row_summary(X, probs)
+      })
+      fq <- row_summary(t(exp(theta)), probs)
+      list(summary = summary, F_lower = fq$q[, 1], F_upper = fq$q[, 3], F_sd = fq$sd, k = draws$k,
+           ess = draws$ess, reflected = draws$reflected)
+    })
+    k <- nrow(Fmat)
+    out <- lapply(c("lower", "median", "upper", "mean", "sd"), function(x)
+      matrix(NA_real_, nrow(S), k, dimnames = list(rownames(S), rownames(Fmat))))
+    names(out) <- c("lower", "median", "upper", "mean", "sd")
+    for (i in seq_along(per)) {
+      u <- best$state$units[[i]]
+      block <- max(1L, floor(5e6 / (k * ndraws)))
+      starts <- seq.int(1L, u$n, by = block)
+      for (b in seq_along(starts)) {
+        rows <- u$rows[seq.int(starts[b], min(starts[b] + block - 1L, u$n))]
+        sm <- per[[i]]$summary[[b]]
+        shape <- function(v) matrix(v, length(rows), k)
+        out$lower[rows, ] <- shape(sm$q[, 1])
+        out$median[rows, ] <- shape(sm$q[, 2])
+        out$upper[rows, ] <- shape(sm$q[, 3])
+        out$mean[rows, ] <- shape(sm$mean)
+        out$sd[rows, ] <- shape(sm$sd)
+      }
+      interval <- list(lower = lower, upper = upper)
+      F <- build(u$theta)
+      interval$lower <- F
+      interval$upper <- F
+      interval$lower[free] <- per[[i]]$F_lower
+      interval$upper[free] <- per[[i]]$F_upper
+      interval$sd <- 0 * F
+      interval$sd[free] <- per[[i]]$F_sd
+      dimnames(interval$lower) <- dimnames(interval$upper) <- dimnames(interval$sd) <- dimnames(Fmat)
+      if (length(per) == 1L) result[["F interval"]] <- interval
+      else result[["F interval"]][[i]] <- interval
+    }
+    diag_k <- vapply(per, `[[`, numeric(1), "k")
+    if (any(vapply(per, `[[`, logical(1), "reflected")))
+      warning("The posterior presses on a ratio bound in some clusters; their interval draws ",
+              "were reflected into the bounds (see the bounds table, or raise max_widen).")
+    if (uncertainty_method == "psis" && any(diag_k > 0.7, na.rm = TRUE))
+      warning("PSIS diagnostic k > 0.7 for some clusters; the importance weights are ",
+              "unreliable there. Use uncertainty_method = \"laplace\".")
+    result$uncertainty <- c(out, list(
+      level = level, method = uncertainty_method, ndraws = ndraws,
+      k = stats::setNames(diag_k, as.character(labels)),
+      ess = stats::setNames(vapply(per, `[[`, numeric(1), "ess"), as.character(labels))))
+  }
+  result
+}
+
+# Point i of the Halton sequence in m dimensions (radical inverses in the
+# first m primes).
+halton_point <- function(i, m) {
+  primes <- integer(0)
+  k <- 2L
+  while (length(primes) < m) {
+    if (all(k %% primes[primes <= sqrt(k)] != 0L)) primes <- c(primes, k)
+    k <- k + 1L
+  }
+  vapply(primes, function(b) {
+    f <- 1
+    r <- 0
+    n <- i
+    while (n > 0) {
+      f <- f / b
+      r <- r + f * (n %% b)
+      n <- n %/% b
+    }
+    r
+  }, numeric(1))
+}
+
+# Prior centre from an optional 'typical' column of the bounds table.
+typical_centre <- function(tab, Fmat, free) {
+  tab <- as.data.frame(tab)
+  col <- which(tolower(names(tab)) == "typical")
+  if (!length(col)) return(NULL)
+  centre <- 0 * Fmat
+  active <- which(Fmat > 0, arr.ind = TRUE)
+  for (r in seq_len(nrow(active))) {
+    hit <- which(tab[, 1] == rownames(Fmat)[active[r, 1]] &
+                 tab[, 2] == colnames(Fmat)[active[r, 2]])
+    if (length(hit)) centre[active[r, 1], active[r, 2]] <- suppressWarnings(as.numeric(tab[hit[1], col]))
+  }
+  centre[!is.finite(centre)] <- 0
+  if (!any(centre[free] > 0)) return(NULL)
+  # Entries without a typical value fall back to the bound midpoint.
+  attr(centre, "partial") <- TRUE
+  centre
+}
+
+# Loss, gradient and abundances for a ratio matrix on one cluster.
+pigment_evaluator <- function(S, weights, method, chunk_size) {
+  if (method == "gpu") {
+    if (!requireNamespace("reticulate", quietly = TRUE))
+      stop("Install reticulate and configure a Python environment with numpy, scipy and cupy.")
+    path <- system.file("python", package = "phytoclass", mustWork = TRUE)
+    backend <- reticulate::import_from_path("phytoclass_gpu", path = path)
+    Problem <- reticulate::py_get_attr(backend, "_Problem")
+    # The cluster's data stay resident on the device across evaluations.
+    problem <- reticulate::py_call(Problem, unname(S), as.array(unname(weights)),
+                       getOption("phytoclass.gpu_dtype", "float64"),
+                       getOption("phytoclass.gpu_device", "cuda"),
+                       as.integer(chunk_size))
+    return(function(F, collect = FALSE) {
+      out <- problem$evaluate(unname(F), collect)
+      list(loss = out[[1]], grad = as.matrix(out[[2]]),
+           C = if (collect) as.matrix(out[[3]]) else NULL)
+    })
+  }
+  observed <- t(sweep(S, 2L, weights, "*"))
+  chunks <- seq.int(1L, nrow(S), by = chunk_size)
+  function(F, collect = FALSE) {
+    design <- t(sweep(F, 2L, weights, "*"))
+    gram <- crossprod(design)
+    loss <- 0
+    gradient <- 0 * F
+    C <- if (collect) matrix(0, nrow(S), nrow(F)) else NULL
+    for (first in chunks) {
+      rows <- seq.int(first, min(as.double(first) + chunk_size - 1, nrow(S)))
+      coef <- pigment_coefficients(design, gram, observed[, rows, drop = FALSE])
+      residual <- design %*% coef - observed[, rows, drop = FALSE]
+      loss <- loss + sum(residual^2) / 2
+      gradient <- gradient + tcrossprod(coef, residual)
+      if (collect) C[rows, ] <- t(coef)
+    }
+    list(loss = loss, grad = sweep(gradient, 2L, weights, "*"), C = C)
+  }
+}
+
+prior_result <- function(units, build, S, Fmat, weights, lower, upper, free, mu, s,
+                         hyper, score, trace, method, labels) {
+  C <- matrix(0, nrow(S), nrow(Fmat), dimnames = list(rownames(S), rownames(Fmat)))
+  error <- S
+  per <- lapply(units, function(u) {
+    F <- build(u$theta)
+    out <- u$eval(F, collect = TRUE)
+    C[u$rows, ] <<- out$C
+    error[u$rows, ] <<- S[u$rows, , drop = FALSE] - out$C %*% F
+    lo <- hi <- F
+    if (!is.null(u$post)) {
+      sd <- sqrt(pmax(diag(solve(u$post)), 0))
+      lo[free] <- exp(u$theta - 1.96 * sd)
+      hi[free] <- exp(u$theta + 1.96 * sd)
+    }
+    dimnames(F) <- dimnames(lo) <- dimnames(hi) <- dimnames(Fmat)
+    list(F = F, interval = list(lower = pmax(lo, lower), upper = pmin(hi, upper)))
+  })
+  names(per) <- as.character(labels)
+  centre <- sd_log <- 0 * Fmat
+  centre[free] <- exp(mu)
+  sd_log[free] <- s
+  single <- length(per) == 1L
+  list("F matrix" = if (single) per[[1]]$F else lapply(per, `[[`, "F"),
+       "F interval" = if (single) per[[1]]$interval else lapply(per, `[[`, "interval"),
+       "Class abundances" = C, Error = error, RMSE = sqrt(mean(error^2)),
+       prior = list(centre = centre, sd_log = sd_log, shift = hyper$delta,
+                    width = exp(hyper$logtau)),
+       sigma2 = stats::setNames(vapply(units, `[[`, numeric(1), "sigma2"),
+                                as.character(labels)),
+       score = score, trace = trace, weights = weights, method = method)
+}
