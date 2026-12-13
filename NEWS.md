@@ -1,3 +1,25 @@
+# phytoclass 3.0.0.9009 (development)
+
+* `pigment_sd` (new) propagates known measurement uncertainty of the pigments
+  into the uncertainty draws: one number or a named vector (relative), or a
+  matrix shaped like `S` (absolute, e.g. including detection limits). Each draw
+  perturbs every measurement by its own uncertainty, adds the misfit beyond it
+  (model error, estimated from the residuals), and scales the abundances by a
+  perturbed Tchla. `uncertainty$noise` reports the residual, measurement and
+  model-error variances. In simulations with half the samples at 3% noise and
+  half at 20%, coverage of groups over 5% of Tchla rose from 47% to 69% in the
+  noisy samples (nominal 68%) but fell from 58% to 52% in the clean ones, whose
+  error comes mostly from the shared ratios. On `Sm`, 5% measurement noise
+  explains 9% of the residual variance; the rest is model error.
+* Fixed: an explicit `prior_sd` matrix was not passed to the absent-group
+  screening or to weight estimation (`weighting = "estimate"`), so it could
+  give different screening results from the same widths in an `sd_log`
+  column. `compare_models()` gains `prior_sd`.
+* Fixed: `compare_models()` returned NA evidence for a model with every ratio
+  fixed; its log evidence is now minus the scaled misfit (nothing to integrate
+  over), so such models are compared and screened like the others.
+* `trade_limits()` documentation: the draw correlation is a mean over samples.
+
 # phytoclass 3.0.0.9008 (development)
 
 * `test_absent` is now `"warn"` (default), `"remove"` or `"off"` (TRUE and FALSE

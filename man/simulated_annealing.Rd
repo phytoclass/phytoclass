@@ -48,7 +48,8 @@ simulated_annealing(
   absent_evidence = 10,
   detection_limit = 0,
   rare_marker = c("keep", "test"),
-  rare_marker_fraction = 0.1
+  rare_marker_fraction = 0.1,
+  pigment_sd = NULL
 )
 
 simulated_annealing_new(...)
@@ -198,6 +199,17 @@ value as detected, as values below detection are normally reported as 0.}
 marker of its own is detected in fewer than \code{rare_marker_fraction}
 (default 10\%) of samples triggers a warning. \code{"keep"} (default) keeps
 it; \code{"test"} lets the evidence test decide, and warns either way.}
+
+\item{pigment_sd}{Known measurement uncertainty (standard deviation) of
+the pigments, propagated into the uncertainty draws: one number (relative
+uncertainty of every pigment, e.g. 0.05 for 5\%), a named vector by
+pigment (relative; pigments not named are taken as exact), or a matrix or
+data frame shaped like \code{S} (absolute, in the units of \code{S}, e.g.
+to include detection limits). Each draw then perturbs every measurement by
+its own uncertainty, adds any misfit beyond it (model error, estimated
+from the residuals), and scales the abundances by a perturbed Tchla.
+\code{uncertainty$noise} reports the residual, measurement and model-error
+variances. Needs \code{uncertainty = TRUE}.}
 
 \item{...}{For \code{simulated_annealing_new()}: arguments passed to
 \code{simulated_annealing()}.}

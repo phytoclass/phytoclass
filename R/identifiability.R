@@ -34,8 +34,8 @@
 #'   \code{donor_high}, \code{receiver_low}, \code{receiver_now},
 #'   \code{receiver_high}), with clusters \code{worst_cluster} and
 #'   \code{worst_cluster_points} (the cluster with the widest median range),
-#'   and the median correlation of the two classes across the uncertainty
-#'   draws when available; and \code{by_cluster}, the same limits and median
+#'   and the correlation of the two classes across the uncertainty draws
+#'   (mean over samples) when available; and \code{by_cluster}, the same limits and median
 #'   width per cluster.
 #' @export
 #'

@@ -94,6 +94,16 @@
 #'   detected, in the units of \code{S}: one number, or a named vector by
 #'   pigment (pigments not named use 0). The default 0 treats any reported
 #'   value as detected, as values below detection are normally reported as 0.
+#' @param pigment_sd Known measurement uncertainty (standard deviation) of
+#'   the pigments, propagated into the uncertainty draws: one number (relative
+#'   uncertainty of every pigment, e.g. 0.05 for 5%), a named vector by
+#'   pigment (relative; pigments not named are taken as exact), or a matrix or
+#'   data frame shaped like \code{S} (absolute, in the units of \code{S}, e.g.
+#'   to include detection limits). Each draw then perturbs every measurement by
+#'   its own uncertainty, adds any misfit beyond it (model error, estimated
+#'   from the residuals), and scales the abundances by a perturbed Tchla.
+#'   \code{uncertainty$noise} reports the residual, measurement and model-error
+#'   variances. Needs \code{uncertainty = TRUE}.
 #' @param seed Seed for reproducible results. An integer preserves the caller's
 #'   RNG state.
 #' @return A list with the elements of \code{simulated_annealing_old()}:
@@ -141,7 +151,8 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
                                     correlation = TRUE, prior_sd = NULL,
                                     test_absent = c("warn", "remove", "off"), absent_threshold = 0.02,
                                     absent_evidence = 10, detection_limit = 0,
-                                    rare_marker = c("keep", "test"), rare_marker_fraction = 0.1) {
+                                    rare_marker = c("keep", "test"), rare_marker_fraction = 0.1,
+                                    pigment_sd = NULL) {
   method <- match.arg(method)
   if (!is.null(alt_pro_name)) {
     alt <- tolower(colnames(S)) %in% tolower(alt_pro_name)
@@ -161,7 +172,7 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
     sa_new_weights(prep, weight.upper.bound, tchla_weight)
   } else {
     estimate_weights(prep, user_defined_min_max, prior_centre, method, weight.upper.bound,
-                     weight_prior_n, seed, total_includes_dv, cores)
+                     weight_prior_n, seed, total_includes_dv, cores, prior_sd = prior_sd)
   }
   # Remove small classes that the data do not support (see compare_models()).
   absent <- NULL
@@ -177,7 +188,7 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
     for (g in setdiff(dv_owner, names(protect))) protect[g] <- "kept: carries DV chl a"
     sel <- screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, method, seed,
                                 total_includes_dv, cores, absent_threshold, absent_evidence,
-                                protect = protect)
+                                protect = protect, prior_sd = prior_sd)
     absent <- sel$table
     # Flag small classes kept, or tested, only because a marker of their own
     # was seen in a few samples.
@@ -227,6 +238,17 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
               "test_absent = \"warn\" keeps them.")
     }
   }
+  # Known measurement uncertainty of the pigments, in the units of the
+  # normalised data used for fitting, and the relative uncertainty of Tchla.
+  noise_sd <- chl_rel_sd <- NULL
+  if (!is.null(pigment_sd)) {
+    if (!uncertainty || !abundance_noise)
+      warning("pigment_sd is used only with uncertainty = TRUE and abundance_noise = TRUE.", call. = FALSE)
+    abs_sd <- pigment_sd_matrix(pigment_sd, prep$S)
+    noise_sd <- abs_sd / rowSums(as.matrix(prep$S))
+    chl <- prep$S_chl
+    chl_rel_sd <- ifelse(chl > 0, abs_sd[, prep$reference] / chl, 0)
+  }
   S_chl <- prep$S_chl
   # Class Chl a is scaled to measured chlorophyll. A class carrying DV chl a
   # (Prochlorococcus) is set to the measured DV chl a, as in
@@ -261,7 +283,8 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
                             widen_factor = widen_factor, widen_threshold = widen_threshold,
                             anneal_subsample = anneal_subsample, curvature = curvature,
                             class_groups = class_groups, correlation = correlation,
-                            prior_sd = prior_sd, .transform = rescale)
+                            prior_sd = prior_sd, noise_sd = noise_sd, .chl_rel_sd = chl_rel_sd,
+                            .transform = rescale)
 
   per_cluster <- if (is.list(fit[["F matrix"]])) fit[["F matrix"]] else list(fit[["F matrix"]])
   labels <- unique(prep$clusters)
@@ -394,7 +417,7 @@ sa_new_weights <- function(prep, cap, tchla_weight) {
 # Weights from the residuals: w_j = 1 / sigma_j, with sigma_j^2 shrunk towards
 # the inverse-mean shape (sigma_j proportional to the column mean).
 estimate_weights <- function(prep, user_defined_min_max, prior_centre, method, cap, nu,
-                             seed, total_includes_dv, cores, maxit = 20L) {
+                             seed, total_includes_dv, cores, maxit = 20L, prior_sd = NULL) {
   if (!is.numeric(nu) || length(nu) != 1L || !is.finite(nu) || nu <= 0)
     stop("weight_prior_n must be a positive number.")
   w0 <- pmin(1 / colMeans(prep$S_norm), cap)
@@ -403,7 +426,7 @@ estimate_weights <- function(prep, user_defined_min_max, prior_centre, method, c
     fit <- fit_pigments_prior(prep$S_norm, prep$Fmat, user_defined_min_max,
                               clusters = prep$clusters, prior_centre = prior_centre,
                               do_matrix_checks = FALSE, method = method, weights = w,
-                              anneal = FALSE, seed = seed,
+                              anneal = FALSE, seed = seed, prior_sd = prior_sd,
                               total_includes_dv = total_includes_dv, cores = cores)
     E <- fit$Error
     kappa2 <- mean(sweep(E, 2L, w0, "*")^2)
@@ -427,4 +450,36 @@ prior_trace_figure <- function(trace) {
     ggplot2::labs(x = "Iteration Number", y = "Log marginal likelihood", color = NULL) +
     ggplot2::scale_color_manual(values = c(Best = "#0072B2", Current = "#999999")) +
     ggplot2::theme_bw()
+}
+
+# Absolute standard deviation of every measurement from pigment_sd: one number
+# or a named vector (relative), or a matrix shaped like S (absolute).
+pigment_sd_matrix <- function(pigment_sd, S) {
+  S <- as.matrix(S)
+  if (is.data.frame(pigment_sd) || is.matrix(pigment_sd)) {
+    A <- as.matrix(pigment_sd)
+    if (!is.null(colnames(A))) {
+      missing <- setdiff(colnames(S), colnames(A))
+      if (length(missing)) stop("pigment_sd lacks pigments: ", paste(missing, collapse = ", "))
+      A <- A[, colnames(S), drop = FALSE]
+    }
+    if (!identical(dim(A), dim(S))) stop("pigment_sd must have one row per sample and one column per pigment.")
+  } else {
+    if (!is.numeric(pigment_sd)) stop("pigment_sd must be numeric.")
+    rel <- if (is.null(names(pigment_sd))) {
+      if (length(pigment_sd) != 1L) stop("An unnamed pigment_sd must be a single relative uncertainty.")
+      rep(pigment_sd, ncol(S))
+    } else {
+      unknown <- setdiff(names(pigment_sd), colnames(S))
+      if (length(unknown)) warning("pigment_sd: not in the data and ignored: ", paste(unknown, collapse = ", "),
+                                   call. = FALSE)
+      r <- pigment_sd[colnames(S)]
+      r[is.na(r)] <- 0
+      r
+    }
+    A <- sweep(abs(S), 2L, rel, "*")
+  }
+  storage.mode(A) <- "double"
+  if (any(!is.finite(A)) || any(A < 0)) stop("pigment_sd must be finite and non-negative.")
+  A
 }

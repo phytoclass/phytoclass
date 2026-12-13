@@ -19,6 +19,8 @@
 #'   and free ratios, log evidence, difference from the best, model probability
 #'   (equal prior probabilities) and RMSE. The fits are attached as attribute
 #'   \code{fits}.
+#' @param prior_sd Optional per-ratio prior widths, as in
+#'   \code{fit_pigments_prior()}.
 #' @export
 #'
 #' @examples
@@ -31,7 +33,7 @@ compare_models <- function(S, models, Fmat = NULL, user_defined_min_max = NULL,
                            anneal = TRUE, niter = 100L, weighting = c("bounded", "estimate"),
                            weight.upper.bound = 30, tchla_weight = 1, weight_prior_n = 5,
                            method = c("varpro", "gpu"), cores = 1L, seed = 1L,
-                           total_includes_dv = TRUE) {
+                           total_includes_dv = TRUE, prior_sd = NULL) {
   method <- match.arg(method)
   weighting <- match.arg(weighting)
   if (!is.list(models) || !length(models) || is.null(names(models)) ||
@@ -45,10 +47,10 @@ compare_models <- function(S, models, Fmat = NULL, user_defined_min_max = NULL,
     sa_new_weights(prep, weight.upper.bound, tchla_weight)
   } else {
     estimate_weights(prep, user_defined_min_max, prior_centre, method, weight.upper.bound,
-                     weight_prior_n, seed, total_includes_dv, cores)
+                     weight_prior_n, seed, total_includes_dv, cores, prior_sd = prior_sd)
   }
   full <- fit_pigments_prior(prep$S_norm, prep$Fmat, user_defined_min_max,
-                             clusters = prep$clusters, prior_centre = prior_centre,
+                             clusters = prep$clusters, prior_centre = prior_centre, prior_sd = prior_sd,
                              do_matrix_checks = FALSE, method = method, weights = weights,
                              anneal = FALSE, seed = seed, total_includes_dv = total_includes_dv,
                              cores = cores)
@@ -59,7 +61,7 @@ compare_models <- function(S, models, Fmat = NULL, user_defined_min_max = NULL,
     Fsub <- prep$Fmat[classes, , drop = FALSE]
     centre <- if (is.null(prior_centre)) NULL else as.matrix(prior_centre)[classes, , drop = FALSE]
     fit_pigments_prior(prep$S_norm, Fsub, user_defined_min_max, clusters = prep$clusters,
-                       prior_centre = centre, do_matrix_checks = FALSE, method = method,
+                       prior_centre = centre, prior_sd = prior_sd, do_matrix_checks = FALSE, method = method,
                        weights = weights, anneal = anneal, niter = niter, seed = seed,
                        total_includes_dv = total_includes_dv, cores = cores, sigma2 = sigma2)
   })
@@ -87,7 +89,7 @@ compare_models <- function(S, models, Fmat = NULL, user_defined_min_max = NULL,
 # Returns the classes to keep and a table of the tests.
 screen_absent_groups <- function(prep, weights, user_defined_min_max, prior_centre, method,
                                  seed, total_includes_dv, cores, threshold, min_evidence,
-                                 protect = character(0)) {
+                                 protect = character(0), prior_sd = NULL) {
   # protect: classes never flagged, named by class with the reason as value.
   S <- prep$S_norm
   p <- ncol(S)
@@ -95,7 +97,8 @@ screen_absent_groups <- function(prep, weights, user_defined_min_max, prior_cent
   fit_classes <- function(classes, sigma2 = NULL) {
     centre <- if (is.null(prior_centre)) NULL else as.matrix(prior_centre)[classes, , drop = FALSE]
     fit_pigments_prior(S, prep$Fmat[classes, , drop = FALSE], user_defined_min_max,
-                       clusters = prep$clusters, prior_centre = centre, do_matrix_checks = FALSE,
+                       clusters = prep$clusters, prior_centre = centre, prior_sd = prior_sd,
+                       do_matrix_checks = FALSE,
                        method = method, weights = weights, anneal = FALSE, seed = seed,
                        total_includes_dv = total_includes_dv, cores = cores, sigma2 = sigma2,
                        widen_bounds = FALSE)

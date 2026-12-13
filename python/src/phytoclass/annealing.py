@@ -25,7 +25,8 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                             curvature="gauss_newton", class_groups=None,
                             identifiability_threshold=10.0, correlation=True, prior_sd=None,
                             test_absent="warn", absent_threshold=0.02, absent_evidence=10.0,
-                            detection_limit=0.0, rare_marker="keep", rare_marker_fraction=0.1):
+                            detection_limit=0.0, rare_marker="keep", rare_marker_fraction=0.1,
+                            pigment_sd=None):
     """Drop-in alternative to phytoclass simulated_annealing().
 
     Port of the R function ``simulated_annealing_new()``. Samples are normalised
@@ -63,6 +64,12 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
     with ``uncertainty=True``, their lower, upper and sd computed within each
     draw.
 
+    ``pigment_sd`` propagates known measurement uncertainty into the
+    uncertainty draws: one number (relative, e.g. 0.05), a dict by pigment
+    (relative; others exact), or an array/DataFrame shaped like ``S``
+    (absolute, in its units). ``uncertainty["noise"]`` reports the residual,
+    measurement and model-error variances. Needs ``uncertainty=True``.
+
     ``test_absent`` tests classes averaging under ``absent_threshold`` of Tchla
     in a quick fit, in turn, with the evidence of ``compare_models()``; a class
     is flagged when the model without it has at least ``absent_evidence`` more
@@ -88,7 +95,8 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
         weights = sa_new_weights(prep, weight_upper_bound, tchla_weight)
     else:
         weights = estimate_weights(prep, user_defined_min_max, prior_centre, method,
-                                   weight_upper_bound, weight_prior_n, seed, total_includes_dv)
+                                   weight_upper_bound, weight_prior_n, seed, total_includes_dv,
+                                   prior_sd=prior_sd)
     absent = None
     all_classes = list(prep["Fmat"].index)
     if test_absent is True:
@@ -109,7 +117,7 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
             protect.setdefault(g, "kept: carries DV chl a")
         keep, absent = screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, method,
                                             seed, total_includes_dv, absent_threshold, absent_evidence,
-                                            protect)
+                                            protect, prior_sd=prior_sd)
         rare = {g: v for g, v in rare.items() if g in set(absent["class"])}
         if rare:
             N = len(prep["S"])
@@ -162,6 +170,14 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
             if c not in df.columns:
                 df[c] = fill
         return df[[c for c in all_classes if c in df.columns] + [c for c in df.columns if c not in all_classes]]
+    noise_sd = chl_rel_sd = None
+    if pigment_sd is not None:
+        if not uncertainty or not abundance_noise:
+            warnings.warn("pigment_sd is used only with uncertainty=True and abundance_noise=True.", stacklevel=2)
+        abs_sd = pigment_sd_matrix(pigment_sd, prep["S"])
+        noise_sd = abs_sd / prep["S"].to_numpy(dtype=float).sum(axis=1, keepdims=True)
+        chl = prep["S_chl"]
+        chl_rel_sd = np.where(chl > 0, abs_sd[:, prep["reference"]] / np.where(chl > 0, chl, 1), 0.0)
     rescale = _rescaler(prep, total_includes_dv)
     fit = fit_pigments_prior(prep["S_norm"], prep["Fmat"], user_defined_min_max,
                              clusters=prep["clusters"], prior_centre=prior_centre,
@@ -175,7 +191,8 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                              widen_factor=widen_factor, widen_threshold=widen_threshold,
                              anneal_subsample=anneal_subsample, curvature=curvature,
                              class_groups=class_groups, correlation=correlation,
-                             prior_sd=prior_sd, _transform=rescale)
+                             prior_sd=prior_sd, noise_sd=noise_sd, _chl_rel_sd=chl_rel_sd,
+                             _transform=rescale)
     S_norm, clusters = prep["S_norm"], prep["clusters"]
     F_per = fit["F matrix"] if isinstance(fit["F matrix"], dict) else {None: fit["F matrix"]}
     labels = list(dict.fromkeys(clusters.tolist()))
@@ -286,7 +303,7 @@ def sa_new_weights(prep, cap, tchla_weight):
 
 
 def estimate_weights(prep, user_defined_min_max, prior_centre, method, cap, nu, seed,
-                     total_includes_dv, maxit=20):
+                     total_includes_dv, maxit=20, prior_sd=None):
     """w_j = 1 / sigma_j from the residuals, shrunk towards the inverse-mean shape."""
     if not np.isfinite(nu) or nu <= 0:
         raise ValueError("weight_prior_n must be a positive number.")
@@ -298,7 +315,7 @@ def estimate_weights(prep, user_defined_min_max, prior_centre, method, cap, nu, 
         fit = fit_pigments_prior(prep["S_norm"], prep["Fmat"], user_defined_min_max,
                                  clusters=prep["clusters"], prior_centre=prior_centre,
                                  do_matrix_checks=False, method=method, weights=w, anneal=False,
-                                 seed=seed, total_includes_dv=total_includes_dv)
+                                 seed=seed, total_includes_dv=total_includes_dv, prior_sd=prior_sd)
         E = fit["Error"].to_numpy()
         kappa2 = np.mean((E * w0) ** 2)
         sigma2 = (np.sum(E ** 2, axis=0) + nu * kappa2 / w0 ** 2) / (len(E) + nu)
@@ -399,3 +416,29 @@ def prior_trace_figure(trace):
     fig.tight_layout()
     plt.close(fig)
     return fig
+
+
+def pigment_sd_matrix(pigment_sd, S):
+    """Absolute sd of every measurement: a number or dict (relative) or an
+    array/DataFrame shaped like S (absolute)."""
+    Sv = S.to_numpy(dtype=float)
+    if isinstance(pigment_sd, pd.DataFrame):
+        missing = [c for c in S.columns if c not in pigment_sd.columns]
+        if missing:
+            raise ValueError("pigment_sd lacks pigments: " + ", ".join(missing))
+        A = pigment_sd[list(S.columns)].to_numpy(dtype=float)
+    elif isinstance(pigment_sd, dict):
+        unknown = [c for c in pigment_sd if c not in S.columns]
+        if unknown:
+            warnings.warn("pigment_sd: not in the data and ignored: " + ", ".join(unknown), stacklevel=3)
+        rel = np.array([float(pigment_sd.get(c, 0.0)) for c in S.columns])
+        A = np.abs(Sv) * rel
+    elif np.ndim(pigment_sd) == 0:
+        A = np.abs(Sv) * float(pigment_sd)
+    else:
+        A = np.asarray(pigment_sd, dtype=float)
+    if A.shape != Sv.shape:
+        raise ValueError("pigment_sd must have one row per sample and one column per pigment.")
+    if not np.all(np.isfinite(A)) or np.any(A < 0):
+        raise ValueError("pigment_sd must be finite and non-negative.")
+    return A

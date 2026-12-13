@@ -21,7 +21,8 @@ compare_models(
   method = c("varpro", "gpu"),
   cores = 1L,
   seed = 1L,
-  total_includes_dv = TRUE
+  total_includes_dv = TRUE,
+  prior_sd = NULL
 )
 }
 \arguments{
@@ -87,6 +88,9 @@ When both Tchla and Dvchla (or dvchl or dv_chla) are present, this sets the
 Tchla ratio to one in classes with fixed unit DV ratio. FALSE uses exactly
 the provided mask and bounds, e.g. Fp with a separate non-DV Chl a channel.
 These columns are matched without regard to case.}
+
+\item{prior_sd}{Optional per-ratio prior widths, as in
+\code{fit_pigments_prior()}.}
 }
 \value{
 A data frame with one row per model, best first: number of classes

@@ -373,9 +373,13 @@ mmf <- data.frame(Class = rownames(Fr)[which(Fr > 0, arr.ind = TRUE)[, 1]], Pig_
 mmf$min <- mmf$max <- Ftr[cbind(match(mmf$Class, rownames(Fr)), match(mmf$Pig_Abbrev, colnames(Fr)))]
 Cf <- matrix(runif(30 * 8, 0.5, 1), 30); Cf[, 8] <- 0.001
 Sf <- as.data.frame(Cf %*% Ftr); colnames(Sf) <- colnames(Fr)
-rf <- suppressWarnings(simulated_annealing(Sf, Fr, do_matrix_checks = FALSE, verbose = FALSE, user_defined_min_max = mmf,
-                                           test_absent = "remove"))
-stopifnot(all(grepl("not tested", rf$absent_test$note[rf$absent_test$class == "Syn"])), !any(rf$absent_test$removed))
+rf <- suppressMessages(suppressWarnings(simulated_annealing(Sf, Fr, do_matrix_checks = FALSE, verbose = FALSE,
+                                                            user_defined_min_max = mmf, test_absent = "remove")))
+stopifnot(is.data.frame(rf$absent_test), all(is.finite(rf$absent_test$delta_log_evidence[rf$absent_test$note == "tested"])))
+# Fixed ratio matrices have finite evidence in compare_models() (3.0.0.9009).
+cmf <- suppressWarnings(compare_models(Sf, list(all = rownames(Fr), no_Syn = rownames(Fr)[-8]), Fmat = Fr,
+                                       user_defined_min_max = mmf, do_matrix_checks = FALSE))
+stopifnot(all(is.finite(cmf$log_evidence)), abs(sum(cmf$probability) - 1) < 1e-12)
 # Regression: a rare own marker is kept by Matrix_checks() (1 of 116 samples).
 big <- Sm[rep(1:29, 4), ]; big$Per <- 0; big$Per[7] <- 0.01
 rb <- suppressMessages(suppressWarnings(simulated_annealing(big, verbose = FALSE, niter = 5)))
@@ -401,3 +405,34 @@ sp_rw <- FALSE
 invisible(suppressMessages(withCallingHandlers(simulated_annealing(Sp, verbose = FALSE, niter = 5, identifiability_threshold = Inf),
   warning = function(w) { if (grepl("detected in only", conditionMessage(w))) sp_rw <<- TRUE; invokeRestart("muffleWarning") })))
 stopifnot(!sp_rw)
+
+
+# 3.0.0.9009: prior_sd given as a matrix or as an sd_log column gives the same
+# screening, weights and fit.
+mmp <- as.data.frame(min_max); mmp$sd_log <- NA; mmp$sd_log[mmp[[1]] == "Syn" & mmp[[2]] == "Zea"] <- 0.1
+Fp0 <- suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 5, test_absent = "off"))[["F matrix"]]
+psd <- matrix(NA, nrow(Fp0), ncol(Fp0), dimnames = dimnames(Fp0)); psd["Syn", "Zea"] <- 0.1
+for (wt in c("bounded", "estimate")) {
+  pa <- suppressMessages(suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 5, prior_sd = psd, weighting = wt)))
+  pb <- suppressMessages(suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 5, user_defined_min_max = mmp, weighting = wt)))
+  stopifnot(isTRUE(all.equal(pa$absent_test, pb$absent_test)), isTRUE(all.equal(pa$weights, pb$weights)),
+            max(abs(as.matrix(pa[["Class abundances"]]) - as.matrix(pb[["Class abundances"]]))) < 1e-10)
+}
+# pigment_sd: known measurement uncertainty widens the noisier samples.
+set.seed(9)
+Fq2 <- rbind(A = c(p = .4, q = 0, r = .3, Tchla = 1), B = c(0, .5, .2, 1))
+bq2 <- data.frame(k = c("A","A","B","B","A","B"), p = c("p","r","q","r","Tchla","Tchla"), l = c(.1,.1,.1,.05,1,1), u = c(1,1,1,1,1,1))
+Cq2 <- matrix(rgamma(80, 2), 40); rel <- rep(c(0.02, 0.2), 20)
+Xq2 <- Cq2 %*% Fq2; Sq2 <- as.data.frame(pmax(Xq2 * (1 + matrix(rnorm(160), 40) * rel), 0))
+sdq <- as.matrix(Sq2) * rel
+pq <- suppressMessages(suppressWarnings(simulated_annealing(Sq2, (Fq2 > 0) * 1, user_defined_min_max = bq2, do_matrix_checks = FALSE,
+                                                          verbose = FALSE, niter = 5, uncertainty = TRUE, ndraws = 200,
+                                                          pigment_sd = sdq, test_absent = "off")))
+nz <- pq$uncertainty$noise
+rs <- as.matrix(pq[["Class abundances sd"]]) / rowSums(pq[["Class abundances"]])
+stopifnot(nrow(nz) == 1L, nz$measurement_share > 0, nz$model_error_var >= 0,
+          median(rs[rel == 0.2, ]) > median(rs[rel == 0.02, ]))
+p1 <- suppressMessages(suppressWarnings(simulated_annealing(Sm, verbose = FALSE, niter = 5, uncertainty = TRUE, ndraws = 50, pigment_sd = 0.05)))
+p2 <- suppressMessages(suppressWarnings(simulated_annealing(Sm, verbose = FALSE, niter = 5, uncertainty = TRUE, ndraws = 50, pigment_sd = c(Fuco = 0.1))))
+stopifnot(p1$uncertainty$noise$measurement_share > 0, p2$uncertainty$noise$measurement_var < p1$uncertainty$noise$measurement_var * 50)
+stopifnot(inherits(try(simulated_annealing(Sm, verbose = FALSE, niter = 5, uncertainty = TRUE, pigment_sd = matrix(0.1, 2, 2)), silent = TRUE), "try-error"))

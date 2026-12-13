@@ -134,7 +134,7 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
                        widen_sole_markers=False,
                        anneal_shifts=None, anneal_subsample=300, sigma2=None,
                        curvature="gauss_newton", class_groups=None, correlation=True,
-                       prior_sd=None, _transform=None):
+                       prior_sd=None, noise_sd=None, _chl_rel_sd=None, _transform=None):
     """Variable projection with an annealed, data-calibrated prior on log ratios.
 
     Port of the R function ``fit_pigments_prior()``. See its documentation for
@@ -151,6 +151,10 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
     samples of the correlation between classes across draws). ``prior_sd``
     (classes by pigments, or an ``sd_log`` column in the bounds table) sets
     prior standard deviations on the log scale for individual ratios.
+    ``noise_sd`` (shaped like ``S``, in its units) gives the measurement sd of
+    every value; with ``uncertainty=True`` the abundance noise of each draw
+    uses it plus any misfit beyond it (model error), and
+    ``uncertainty["noise"]`` reports the variances.
     """
     if curvature not in ("gauss_newton", "hessian"):
         raise ValueError("curvature must be 'gauss_newton' or 'hessian'.")
@@ -305,6 +309,27 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
         tol = 1e-8 * max(np.max(np.abs(vals)), np.finfo(float).tiny)
         return (vecs * np.maximum(vals, 0)) @ vecs.T, float(vals.min()), int(np.sum(vals < -tol))
 
+    if noise_sd is not None:
+        noise_sd = np.asarray(noise_sd, dtype=float)
+        if noise_sd.shape != s.shape:
+            raise ValueError("noise_sd must have the same shape as S.")
+        if not np.all(np.isfinite(noise_sd)) or np.any(noise_sd < 0):
+            raise ValueError("noise_sd must be finite and non-negative.")
+
+    def measurement_var(u):
+        return np.nan if noise_sd is None else float(np.mean((noise_sd[u["rows"]] * w) ** 2))
+
+    def model_error_var(u):
+        return u["sigma2"] if noise_sd is None else max(u["sigma2"] - measurement_var(u), 0.0)
+
+    def noise_table(units):
+        out = pd.DataFrame({"cluster": [str(l) for l in labels],
+                            "residual_var": [u["sigma2"] for u in units],
+                            "measurement_var": [measurement_var(u) for u in units],
+                            "model_error_var": [model_error_var(u) for u in units]})
+        out["measurement_share"] = out["measurement_var"] / out["residual_var"]
+        return out
+
     transform = _transform if _transform is not None else (lambda C, rows: C)
     q = [(1 - level) / 2, 0.5, (1 + level) / 2]
     groups_idx = _class_group_index(class_groups, list(Fdf.index))
@@ -323,7 +348,7 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
                 res["ratio_only"][key] = np.empty((u["n"], k))
             if ng:
                 res["groups"][key] = np.empty((u["n"], ng))
-        noise_sd = np.sqrt(u["sigma2"])
+        tau2 = model_error_var(u)
         block = max(1, int(5e6 // (k * nd)))
         for first in range(0, u["n"], block):
             local = slice(first, first + block)
@@ -332,15 +357,21 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
             X = np.empty((len(rows), k, nd))
             X0 = np.empty_like(X) if abundance_noise else None
             G = np.empty((len(rows), ng, nd)) if ng else None
+            # Noise sd of every weighted value (pigments by samples).
+            e_sd = (np.full((len(w), len(rows)), np.sqrt(tau2)) if noise_sd is None
+                    else np.sqrt((noise_sd[rows] * w).T ** 2 + tau2))
+            chl_sd = None if _chl_rel_sd is None else np.asarray(_chl_rel_sd)[rows]
             for d in range(nd):
                 F = build(theta[d])
                 _, _, C = sub_problem.evaluate(F, collect=True)
                 if abundance_noise:
                     X0[:, :, d] = transform(C, rows)
                     design = (F * w).T
-                    y = design @ C.T + noise_sd * urng.standard_normal((design.shape[0], len(rows)))
+                    y = design @ C.T + e_sd * urng.standard_normal((design.shape[0], len(rows)))
                     C = sub_problem.solve(F, y).T
                 Ct = transform(C, rows)
+                if chl_sd is not None and abundance_noise:
+                    Ct = Ct * np.maximum(1 + chl_sd * urng.standard_normal(len(rows)), 0)[:, None]
                 X[:, :, d] = Ct
                 if ng:
                     G[:, :, d] = np.stack([Ct[:, g].sum(axis=1) for g in groups_idx.values()], axis=1)
@@ -396,15 +427,17 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
             s2 = (max(2 * loss / (u["n"] * dof0), _EPS) if sigma2 is None else
                   float(np.broadcast_to(np.asarray(sigma2, dtype=float), (len(units),))[i]))
             u.update(theta=np.zeros(0), sigma2=s2, post=None)
+        # With nothing to integrate over, the log evidence is minus the scaled misfit.
+        score0 = -sum(u["problem"].evaluate(build(np.zeros(0)))[0] / u["sigma2"] for u in units)
         result = _prior_result(units, build, Sdf, Fdf, w, lower, upper, free, mid, s0,
-                               dict(delta=np.zeros(0), logtau=0.0), np.nan, None, method, labels,
+                               dict(delta=np.zeros(0), logtau=0.0), score0, None, method, labels,
                                level)
         if uncertainty:
             seeds = rng.integers(0, 2 ** 31 - 1, len(units))
             per = [summarise_draws(u, np.zeros((ndraws, 0)), np.random.default_rng(int(sd_)))
                    for u, sd_ in zip(units, seeds)]
             unc = assemble_draws(per)
-            unc.update(level=level, method="fixed ratios", ndraws=ndraws)
+            unc.update(level=level, method="fixed ratios", ndraws=ndraws, noise=noise_table(units))
             result["uncertainty"] = unc
         return result
 
@@ -702,6 +735,7 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
                           "unreliable there. Use uncertainty_method='laplace'.")
         unc = assemble_draws(per)
         unc.update(level=level, method=uncertainty_method, curvature=curvature, ndraws=ndraws,
+                   noise=noise_table(state),
                    k=pd.Series(ks, index=labels), ess=pd.Series(esss, index=labels))
         result["uncertainty"] = unc
     return result

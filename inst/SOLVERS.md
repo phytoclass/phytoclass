@@ -285,6 +285,29 @@ gains nor costs accuracy overall. A group with its own marker (peridinin) is
 kept whenever the marker is clearly present; a group whose marker is shared
 (Zea) cannot be resolved below about 1% of Tchla and may be removed.
 
+## Known pigment uncertainty (`pigment_sd`, 3.0.0.9009)
+By default the abundance noise in the uncertainty draws has one variance for
+every weighted value, estimated from the residuals. With `pigment_sd`, each
+value is perturbed by its own measurement uncertainty, plus the part of the
+residual variance it does not explain (model error, such as ratios that vary
+between samples), and the measured Tchla that abundances are scaled to is
+perturbed too.
+
+Ten random datasets of 30 samples, half measured with 3% relative noise and half
+with 20% (`validation/pigment_sd.R`):
+
+| | Default: coverage / width | `pigment_sd`: coverage / width |
+| --- | --- | --- |
+| Samples with 3% noise | 58% / 4.9 | 52% / 3.5 |
+| Samples with 20% noise | 47% / 4.8 | 69% / 6.6 |
+
+(coverage of nominal 68% intervals for groups over 5% of Tchla; median width in
+points of Tchla.) The noisy samples are now calibrated and the intervals rank
+samples by quality. The clean samples become too narrow: their error comes
+mostly from the ratios, which are still estimated with every sample counting
+equally. Using the known uncertainties as weights in the fit itself would
+address this.
+
 ## Weights (`weighting`)
 `"bounded"` (default) uses inverse-mean weights with Tchla at `tchla_weight`
 (default 1, as in `simulated_annealing_old()`). `"estimate"` sets each pigment's weight to the inverse of its

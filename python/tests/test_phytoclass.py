@@ -435,3 +435,35 @@ def test_detected_unique_marker_keeps_group():
                                 detection_limit={"Per": 0.05}, test_absent="remove")["absent_test"]
     row2 = t2[t2["class"] == "Dinoflagellates-1"].iloc[0]
     assert row2["note"] == "tested" and row2["removed"]
+
+
+
+def test_prior_sd_equivalence_and_pigment_sd():
+    Sp = pc.load_Sp()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        F0 = pc.simulated_annealing(Sp, verbose=False, plot=False, niter=5, test_absent="off")["F matrix"]
+        psd = pd.DataFrame(np.nan, index=F0.index, columns=F0.columns)
+        psd.loc["Syn", "Zea"] = 0.1
+        mm = pc.load_min_max().copy()
+        mm["sd_log"] = np.nan
+        mm.loc[(mm.iloc[:, 0] == "Syn") & (mm.iloc[:, 1] == "Zea"), "sd_log"] = 0.1
+        for wt in ("bounded", "estimate"):
+            a = pc.simulated_annealing(Sp, verbose=False, plot=False, niter=5, prior_sd=psd, weighting=wt)
+            b = pc.simulated_annealing(Sp, verbose=False, plot=False, niter=5, user_defined_min_max=mm, weighting=wt)
+            assert a["absent_test"].equals(b["absent_test"])
+            assert np.allclose(a["Class abundances"].to_numpy(), b["Class abundances"].to_numpy(), atol=1e-10)
+        rng = np.random.default_rng(9)
+        F = pd.DataFrame([[.4, 0, .3, 1], [0, .5, .2, 1]], index=["A", "B"], columns=["p", "q", "r", "Tchla"])
+        b2 = pd.DataFrame({"k": ["A", "A", "B", "B", "A", "B"], "p": ["p", "r", "q", "r", "Tchla", "Tchla"],
+                           "l": [.1, .1, .1, .05, 1, 1], "u": [1, 1, 1, 1, 1, 1]})
+        rel = np.tile([0.02, 0.2], 20)
+        X = rng.gamma(2, size=(40, 2)) @ F.to_numpy()
+        S = pd.DataFrame(np.maximum(X * (1 + rng.standard_normal(X.shape) * rel[:, None]), 0), columns=F.columns)
+        r = pc.simulated_annealing(S, (F > 0).astype(float), user_defined_min_max=b2, do_matrix_checks=False,
+                                   verbose=False, plot=False, niter=5, uncertainty=True, ndraws=200,
+                                   pigment_sd=S.to_numpy() * rel[:, None], test_absent="off")
+        nz = r["uncertainty"]["noise"]
+        assert nz["measurement_share"].iloc[0] > 0 and nz["model_error_var"].iloc[0] >= 0
+        rs = r["Class abundances sd"].to_numpy() / r["Class abundances"].sum(axis=1).to_numpy()[:, None]
+        assert np.median(rs[rel == 0.2]) > np.median(rs[rel == 0.02])

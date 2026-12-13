@@ -109,6 +109,13 @@
 #'   \code{sd_log} in the bounds table gives them where it holds a positive
 #'   value. Other ratios keep the default of one quarter of the log range of
 #'   their bounds. Annealing scales all widths by one common factor.
+#' @param noise_sd Optional matrix shaped like \code{S} of the measurement
+#'   standard deviation of every value, in the units of \code{S}. With
+#'   \code{uncertainty = TRUE}, the abundance noise of each draw uses these, plus
+#'   any misfit beyond them (model error, estimated from the residuals), instead
+#'   of one residual variance for all values. \code{simulated_annealing()}
+#'   builds it from \code{pigment_sd}.
+#' @param .chl_rel_sd Internal: relative uncertainty of Tchla per sample.
 #' @param .transform Internal: function(C, rows) applied to each draw's
 #'   abundances before the intervals are summarised. Used by
 #'   \code{simulated_annealing()} to scale abundances to Tchla; leave NULL.
@@ -147,7 +154,8 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
                                widen_threshold = 2, widen_sole_markers = FALSE, anneal_shifts = NULL,
                                anneal_subsample = 300L, cores = 1L, sigma2 = NULL,
                                curvature = c("gauss_newton", "hessian"), class_groups = NULL,
-                               correlation = TRUE, prior_sd = NULL, .transform = NULL) {
+                               correlation = TRUE, prior_sd = NULL, noise_sd = NULL,
+                               .chl_rel_sd = NULL, .transform = NULL) {
   check <- do_matrix_checks
   method <- match.arg(method)
   uncertainty_method <- match.arg(uncertainty_method)
@@ -260,6 +268,16 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
   transform <- if (is.null(.transform)) function(C, rows) C else .transform
   probs <- c((1 - level) / 2, 0.5, (1 + level) / 2)
   groups_idx <- class_group_index(class_groups, rownames(Fmat))
+  if (!is.null(noise_sd)) {
+    noise_sd <- as.matrix(noise_sd)
+    if (!identical(dim(noise_sd), dim(S))) stop("noise_sd must have the same shape as S.")
+    if (any(!is.finite(noise_sd)) || any(noise_sd < 0)) stop("noise_sd must be finite and non-negative.")
+  }
+  # Measurement variance of each weighted value, and the model error left
+  # over in a unit's residual variance.
+  measurement_var <- function(u) if (is.null(noise_sd)) NA_real_ else
+    mean(sweep(noise_sd[u$rows, , drop = FALSE], 2L, weights, "*")^2)
+  model_error_var <- function(u) if (is.null(noise_sd)) u$sigma2 else max(u$sigma2 - measurement_var(u), 0)
 
   # Abundance summaries for one cluster from a matrix of log-ratio draws (one
   # row per draw; zero columns when every ratio is fixed). Every summary,
@@ -269,13 +287,17 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
     nd <- nrow(theta)
     block <- max(1L, floor(5e6 / (k * nd)))
     starts <- seq.int(1L, u$n, by = block)
-    noise_sd <- sqrt(u$sigma2)
+    tau2 <- model_error_var(u)
     blocks <- lapply(starts, function(first) {
       rows <- u$rows[seq.int(first, min(first + block - 1L, u$n))]
       nr <- length(rows)
       ev <- if (length(starts) == 1L) u$eval
             else pigment_evaluator(S[rows, , drop = FALSE], weights, method, chunk_size)
       obs_w <- t(sweep(S[rows, , drop = FALSE], 2L, weights, "*"))
+      # Noise sd of every weighted value (pigments by samples).
+      e_sd <- if (is.null(noise_sd)) matrix(sqrt(tau2), nrow(obs_w), ncol(obs_w))
+              else sqrt(t(sweep(noise_sd[rows, , drop = FALSE], 2L, weights, "*"))^2 + tau2)
+      chl_sd <- if (is.null(.chl_rel_sd)) NULL else .chl_rel_sd[rows]
       X <- matrix(NA_real_, nr * k, nd)
       X0 <- if (abundance_noise) X else NULL
       G <- if (length(groups_idx)) matrix(NA_real_, nr * length(groups_idx), nd) else NULL
@@ -287,10 +309,12 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
           # Parametric bootstrap of each sample given this ratio matrix:
           # refit the abundances to the fitted pigments plus residual noise.
           design <- t(sweep(F, 2L, weights, "*"))
-          y <- design %*% t(C) + noise_sd * matrix(stats::rnorm(length(obs_w)), nrow(obs_w))
+          y <- design %*% t(C) + e_sd * matrix(stats::rnorm(length(obs_w)), nrow(obs_w))
           C <- t(pigment_coefficients(design, crossprod(design), y))
         }
         Ct <- transform(C, rows)
+        # Uncertainty of the measured Tchla that the abundances are scaled to.
+        if (!is.null(chl_sd) && abundance_noise) Ct <- Ct * pmax(1 + chl_sd * stats::rnorm(nr), 0)
         X[, d] <- as.vector(Ct)
         if (!is.null(G))
           G[, d] <- vapply(groups_idx, function(g) rowSums(Ct[, g, drop = FALSE]), numeric(nr))
@@ -340,6 +364,16 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
     c(out, list(correlation = corr, groups = grp, ratio_only = ratio_only))
   }
 
+  noise_table <- function(units) {
+    out <- data.frame(cluster = as.character(labels),
+                      residual_var = vapply(units, `[[`, numeric(1), "sigma2"),
+                      measurement_var = vapply(units, measurement_var, numeric(1)),
+                      model_error_var = vapply(units, model_error_var, numeric(1)),
+                      stringsAsFactors = FALSE)
+    out$measurement_share <- out$measurement_var / out$residual_var
+    out
+  }
+
   if (m == 0L) {
     # Every ratio is fixed: the abundances are still uncertain through the
     # residual noise of each sample.
@@ -351,8 +385,11 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
             else rep_len(sigma2, length(units))[i]
       c(u, list(theta = numeric(0), sigma2 = s2))
     })
+    # With nothing to integrate over, the log evidence is minus the scaled misfit
+    # (the same scale as the score of models with free ratios).
+    score0 <- -sum(vapply(units, function(u) u$eval(build(numeric(0)))$loss / u$sigma2, numeric(1)))
     result <- prior_result(units, build, S, Fmat, weights, lower, upper, free, mid, s0,
-                           list(delta = numeric(0), logtau = 0), NA_real_, NULL, method,
+                           list(delta = numeric(0), logtau = 0), score0, NULL, method,
                            labels, level)
     if (uncertainty) {
       seeds <- sample.int(.Machine$integer.max, length(units))
@@ -361,7 +398,7 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
         summarise_draws(units[[i]], matrix(0, ndraws, 0))
       })
       result$uncertainty <- c(assemble_draws(per), list(level = level, method = "fixed ratios",
-                                                        ndraws = ndraws))
+                                                        ndraws = ndraws, noise = noise_table(units)))
     }
     return(result)
   }
@@ -797,6 +834,7 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
               "unreliable there. Use uncertainty_method = \"laplace\".")
     result$uncertainty <- c(out, list(
       level = level, method = uncertainty_method, curvature = curvature, ndraws = ndraws,
+      noise = noise_table(best$state$units),
       k = stats::setNames(diag_k, as.character(labels)),
       ess = stats::setNames(vapply(per, `[[`, numeric(1), "ess"), as.character(labels))))
   }

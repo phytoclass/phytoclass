@@ -43,6 +43,8 @@ fit_pigments_prior(
   class_groups = NULL,
   correlation = TRUE,
   prior_sd = NULL,
+  noise_sd = NULL,
+  .chl_rel_sd = NULL,
   .transform = NULL
 )
 }
@@ -211,6 +213,15 @@ from independent culture or field data. If NULL, a column named
 \code{sd_log} in the bounds table gives them where it holds a positive
 value. Other ratios keep the default of one quarter of the log range of
 their bounds. Annealing scales all widths by one common factor.}
+
+\item{noise_sd}{Optional matrix shaped like \code{S} of the measurement
+standard deviation of every value, in the units of \code{S}. With
+\code{uncertainty = TRUE}, the abundance noise of each draw uses these, plus
+any misfit beyond them (model error, estimated from the residuals), instead
+of one residual variance for all values. \code{simulated_annealing()}
+builds it from \code{pigment_sd}.}
+
+\item{.chl_rel_sd}{Internal: relative uncertainty of Tchla per sample.}
 
 \item{.transform}{Internal: function(C, rows) applied to each draw's
 abundances before the intervals are summarised. Used by

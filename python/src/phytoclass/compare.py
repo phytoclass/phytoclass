@@ -9,7 +9,7 @@ from .fit import fit_pigments_prior
 def compare_models(S, models, Fmat=None, user_defined_min_max=None, do_matrix_checks=True,
                    clusters=None, prior_centre=None, anneal=True, niter=100, weighting="bounded",
                    weight_upper_bound=30, tchla_weight=1, weight_prior_n=5, method="varpro",
-                   seed=1, total_includes_dv=True):
+                   seed=1, total_includes_dv=True, prior_sd=None):
     """Port of the R function ``compare_models()``.
 
     ``models`` maps a model name to the list of classes (rows of ``Fmat``) it
@@ -33,11 +33,12 @@ def compare_models(S, models, Fmat=None, user_defined_min_max=None, do_matrix_ch
         weights = sa_new_weights(prep, weight_upper_bound, tchla_weight)
     elif weighting == "estimate":
         weights = estimate_weights(prep, user_defined_min_max, prior_centre, method,
-                                   weight_upper_bound, weight_prior_n, seed, total_includes_dv)
+                                   weight_upper_bound, weight_prior_n, seed, total_includes_dv,
+                                   prior_sd=prior_sd)
     else:
         raise ValueError("weighting must be 'bounded' or 'estimate'.")
     full = fit_pigments_prior(prep["S_norm"], prep["Fmat"], user_defined_min_max,
-                              clusters=prep["clusters"], prior_centre=prior_centre,
+                              clusters=prep["clusters"], prior_centre=prior_centre, prior_sd=prior_sd,
                               do_matrix_checks=False, method=method, weights=weights,
                               anneal=False, seed=seed, total_includes_dv=total_includes_dv)
     sigma2 = full["sigma2"].to_numpy()
@@ -49,7 +50,7 @@ def compare_models(S, models, Fmat=None, user_defined_min_max=None, do_matrix_ch
         Fsub = prep["Fmat"].loc[classes]
         centre = None if prior_centre is None else pd.DataFrame(prior_centre).loc[classes]
         fit = fit_pigments_prior(prep["S_norm"], Fsub, user_defined_min_max,
-                                 clusters=prep["clusters"], prior_centre=centre,
+                                 clusters=prep["clusters"], prior_centre=centre, prior_sd=prior_sd,
                                  do_matrix_checks=False, method=method, weights=weights,
                                  anneal=anneal, niter=niter, seed=seed,
                                  total_includes_dv=total_includes_dv, sigma2=sigma2)
@@ -68,7 +69,7 @@ def compare_models(S, models, Fmat=None, user_defined_min_max=None, do_matrix_ch
 
 
 def screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, method, seed,
-                         total_includes_dv, threshold, min_evidence, protect=()):
+                         total_includes_dv, threshold, min_evidence, protect=(), prior_sd=None):
     """Test small classes for support (port of the R internal).
 
     Classes whose mean share of Tchla in a quick fit is below ``threshold``
@@ -84,7 +85,7 @@ def screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, meth
     def fit_classes(classes, sigma2=None):
         centre = None if prior_centre is None else pd.DataFrame(prior_centre).loc[classes]
         return fit_pigments_prior(S, prep["Fmat"].loc[classes], user_defined_min_max,
-                                  clusters=prep["clusters"], prior_centre=centre,
+                                  clusters=prep["clusters"], prior_centre=centre, prior_sd=prior_sd,
                                   do_matrix_checks=False, method=method, weights=weights,
                                   anneal=False, seed=seed, total_includes_dv=total_includes_dv,
                                   sigma2=sigma2, widen_bounds=False)
