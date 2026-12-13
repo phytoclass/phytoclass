@@ -1,4 +1,12 @@
-# phytoclass 3.0.0.9006 (development)
+# phytoclass 3.0.0.9007 (development)
+
+* A small group kept only because its own marker is detected in fewer than 10%
+  of samples (`rare_marker_fraction`) now triggers a warning, e.g. on `Sm`:
+  peridinin detected in 1 of 29 samples, so dinoflagellates are kept for the
+  whole dataset. `rare_marker = "test"` lets the evidence test decide for such
+  groups instead (on `Sm` it removes the dinoflagellates), with a warning
+  either way. `absent_test$note` marks these as "(rare)".
+* `uncertainty` remains off by default (`uncertainty = FALSE`).
 
 * `simulated_annealing()` now tests whether small groups are present at all
   (`test_absent = TRUE`, the default). Groups averaging under 2% of Tchla in a

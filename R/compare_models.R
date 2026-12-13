@@ -138,10 +138,12 @@ screen_absent_groups <- function(prep, weights, user_defined_min_max, prior_cent
 
 # Classes with a marker pigment of their own (no other class in Fmat has it)
 # measured above the detection limit in at least one sample, named by class,
-# with the reason as value.
-detected_unique_markers <- function(S, Fmat, detection_limit = 0) {
+# with the reason as value. Attribute "rare": for classes whose own markers are
+# all detected in fewer than rare_fraction of samples, the marker seen most
+# often and its number of samples.
+detected_unique_markers <- function(S, Fmat, detection_limit = 0, rare_fraction = 0.1) {
   pigments <- setdiff(colnames(Fmat), c("Tchla", "tchla"))
-  out <- character(0)
+  hits <- list()
   for (p in pigments) {
     owners <- rownames(Fmat)[Fmat[, p] > 0]
     if (length(owners) != 1L || !(p %in% colnames(S))) next
@@ -150,10 +152,27 @@ detected_unique_markers <- function(S, Fmat, detection_limit = 0) {
     } else detection_limit[1]
     x <- S[, p]
     n_det <- sum(is.finite(x) & x > dl)
-    if (n_det > 0L) {
-      reason <- sprintf("kept: %s detected in %d sample(s)", p, n_det)
-      out[owners] <- if (owners %in% names(out)) paste(out[owners], reason, sep = "; ") else reason
+    if (n_det > 0L) hits[[length(hits) + 1L]] <- data.frame(class = owners, pigment = p, n = n_det,
+                                                           stringsAsFactors = FALSE)
+  }
+  out <- character(0)
+  rare <- data.frame(class = character(0), pigment = character(0), n = integer(0))
+  if (!length(hits)) {
+    attr(out, "rare") <- rare
+    return(out)
+  }
+  hits <- do.call(rbind, hits)
+  N <- nrow(S)
+  for (g in unique(hits$class)) {
+    h <- hits[hits$class == g, , drop = FALSE]
+    is_rare <- h$n < rare_fraction * N
+    out[g] <- paste(sprintf("kept: %s detected in %d of %d samples%s", h$pigment, h$n, N,
+                            ifelse(is_rare, " (rare)", "")), collapse = "; ")
+    if (all(is_rare)) {
+      top <- which.max(h$n)
+      rare <- rbind(rare, data.frame(class = g, pigment = h$pigment[top], n = h$n[top]))
     }
   }
+  attr(out, "rare") <- rare
   out
 }

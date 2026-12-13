@@ -46,7 +46,9 @@ simulated_annealing(
   test_absent = TRUE,
   absent_threshold = 0.02,
   absent_evidence = 10,
-  detection_limit = 0
+  detection_limit = 0,
+  rare_marker = c("keep", "test"),
+  rare_marker_fraction = 0.1
 )
 
 simulated_annealing_new(...)
@@ -186,6 +188,11 @@ at least one sample, or when it carries DV chl a. FALSE keeps every class.}
 detected, in the units of \code{S}: one number, or a named vector by
 pigment (pigments not named use 0). The default 0 treats any reported
 value as detected, as values below detection are normally reported as 0.}
+
+\item{rare_marker, rare_marker_fraction}{A small class kept only because a
+marker of its own is detected in fewer than \code{rare_marker_fraction}
+(default 10\\%) of samples triggers a warning. \code{"keep"} (default) keeps
+it; \code{"test"} lets the evidence test decide, and warns either way.}
 
 \item{...}{For \code{simulated_annealing_new()}: arguments passed to
 \code{simulated_annealing()}.}

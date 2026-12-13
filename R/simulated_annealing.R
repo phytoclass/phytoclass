@@ -81,6 +81,10 @@
 #'   alloxanthin, prasinoxanthin, 19'-hex) is above \code{detection_limit} in
 #'   at least one sample, or when it carries DV chl a. FALSE keeps every class.
 #' @param absent_threshold,absent_evidence Controls for \code{test_absent}.
+#' @param rare_marker,rare_marker_fraction A small class kept only because a
+#'   marker of its own is detected in fewer than \code{rare_marker_fraction}
+#'   (default 10\%) of samples triggers a warning. \code{"keep"} (default) keeps
+#'   it; \code{"test"} lets the evidence test decide, and warns either way.
 #' @param detection_limit Concentration above which a pigment counts as
 #'   detected, in the units of \code{S}: one number, or a named vector by
 #'   pigment (pigments not named use 0). The default 0 treats any reported
@@ -131,7 +135,8 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
                                     class_groups = NULL, identifiability_threshold = 10,
                                     correlation = TRUE, prior_sd = NULL,
                                     test_absent = TRUE, absent_threshold = 0.02,
-                                    absent_evidence = 10, detection_limit = 0) {
+                                    absent_evidence = 10, detection_limit = 0,
+                                    rare_marker = c("keep", "test"), rare_marker_fraction = 0.1) {
   method <- match.arg(method)
   if (!is.null(alt_pro_name)) {
     alt <- tolower(colnames(S)) %in% tolower(alt_pro_name)
@@ -140,6 +145,7 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
   weighting <- match.arg(weighting)
   uncertainty_method <- match.arg(uncertainty_method)
   curvature <- match.arg(curvature)
+  rare_marker <- match.arg(rare_marker)
   prep <- sa_new_prepare(S, Fmat, do_matrix_checks, clusters)
   if (!is.numeric(tchla_weight) || length(tchla_weight) != 1L || !is.finite(tchla_weight) ||
       tchla_weight <= 0) stop("tchla_weight must be a positive number.")
@@ -156,12 +162,32 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
     dv_names <- c("dvchl", "dvchla", "dv_chla")
     dv_pig <- which(tolower(colnames(prep$Fmat)) %in% dv_names)
     dv_owner <- if (length(dv_pig)) rownames(prep$Fmat)[prep$Fmat[, dv_pig] > 0] else character(0)
-    protect <- detected_unique_markers(prep$S, prep$Fmat, detection_limit)
+    protect <- detected_unique_markers(prep$S, prep$Fmat, detection_limit, rare_marker_fraction)
+    rare <- attr(protect, "rare")
+    attr(protect, "rare") <- NULL
+    if (rare_marker == "test" && nrow(rare)) protect <- protect[setdiff(names(protect), rare$class)]
     for (g in setdiff(dv_owner, names(protect))) protect[g] <- "kept: carries DV chl a"
     sel <- screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, method, seed,
                                 total_includes_dv, cores, absent_threshold, absent_evidence,
                                 protect = protect)
     absent <- sel$table
+    # Flag small classes kept, or tested, only because a marker of their own
+    # was seen in a few samples.
+    rare <- rare[rare$class %in% absent$class, , drop = FALSE]
+    if (nrow(rare)) {
+      i <- match(rare$class, absent$class)
+      if (rare_marker == "test")
+        absent$note[i] <- sprintf("tested: %s detected in %d of %d samples (rare)", rare$pigment, rare$n,
+                                  nrow(prep$S))
+      fate <- if (rare_marker == "keep") "kept for the whole dataset"
+              else ifelse(absent$removed[i], "removed by the evidence test", "kept by the evidence test")
+      warning(paste(sprintf("%s was detected in only %d of %d samples (%.0f%%), so %s was %s", rare$pigment,
+                            rare$n, nrow(prep$S), 100 * rare$n / nrow(prep$S), rare$class, fate),
+                    collapse = "; "),
+              ". If the group is not there, remove it from Fmat or raise detection_limit for that pigment; ",
+              "rare_marker = \"test\" lets the evidence test decide; if it is there in those samples only, ",
+              "consider fitting them as a separate cluster.", call. = FALSE)
+    }
     removed <- absent$class[absent$removed]
     if (length(removed)) {
       prep$Fmat <- prep$Fmat[sel$keep, , drop = FALSE]

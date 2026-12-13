@@ -14,6 +14,7 @@ the R package build.
 | 5 | `Rscript real_data.R` then `Rscript figures_real.R` | `real.rds`, `out/*.csv`, `figures/fig_real*.png`, `figures/real_*` | 2 min |
 | 6 | `python compare_python_r.py` (after step 5) | R and Python outputs compared on `Sm` and `Sp` | 1 min |
 | 7 | `Rscript absent_test.R Syn` and `Rscript absent_test.R Dinoflagellates-1` | accuracy of `test_absent` (see `inst/SOLVERS.md`) | 20 min each |
+| 8 | `Rscript figures_absent.R` (after step 7) | `figures/fig_absent*.png`: outcome on `Sm` and `Sp`, the `Sm` peridinin case, calibration | 1 min |
 
 Simulated data use 5% relative noise on every pigment plus normal noise of
 sd 0.002 (concentration units) for the detection limit, truncated at zero.

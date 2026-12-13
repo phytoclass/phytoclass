@@ -122,10 +122,12 @@ def screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, meth
 
 
 
-def detected_unique_markers(S, Fmat, detection_limit=0.0):
+def detected_unique_markers(S, Fmat, detection_limit=0.0, rare_fraction=0.1):
     """Classes with a marker pigment of their own (no other class in Fmat has
-    it) above the detection limit in at least one sample, mapped to the reason."""
-    out = {}
+    it) above the detection limit in at least one sample, mapped to the reason;
+    and, for classes whose own markers are all detected in fewer than
+    ``rare_fraction`` of samples, (pigment seen most often, number of samples)."""
+    hits = {}
     for p in Fmat.columns:
         if p.lower() == "tchla" or p not in S.columns:
             continue
@@ -136,6 +138,13 @@ def detected_unique_markers(S, Fmat, detection_limit=0.0):
         x = pd.to_numeric(S[p], errors="coerce").to_numpy(dtype=float)
         n_det = int(np.sum(np.isfinite(x) & (x > dl)))
         if n_det:
-            reason = f"kept: {p} detected in {n_det} sample(s)"
-            out[owners[0]] = f"{out[owners[0]]}; {reason}" if owners[0] in out else reason
-    return out
+            hits.setdefault(owners[0], []).append((p, n_det))
+    N = len(S)
+    out, rare = {}, {}
+    for g, h in hits.items():
+        is_rare = [n < rare_fraction * N for _, n in h]
+        out[g] = "; ".join(f"kept: {p} detected in {n} of {N} samples" + (" (rare)" if r else "")
+                           for (p, n), r in zip(h, is_rare))
+        if all(is_rare):
+            rare[g] = max(h, key=lambda t: t[1])
+    return out, rare

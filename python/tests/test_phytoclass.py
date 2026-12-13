@@ -395,9 +395,14 @@ def test_absent_groups_removed_and_switch_off():
 
 def test_detected_unique_marker_keeps_group():
     Sm = pc.load_Sm()
-    t = pc.simulated_annealing(Sm, verbose=False, plot=False, niter=10, identifiability_threshold=np.inf)["absent_test"]
+    with pytest.warns(UserWarning, match="kept for the whole dataset"):
+        t = pc.simulated_annealing(Sm, verbose=False, plot=False, niter=10, identifiability_threshold=np.inf)["absent_test"]
     row = t[t["class"] == "Dinoflagellates-1"].iloc[0]
-    assert not row["removed"] and "Per detected" in row["note"]
+    assert not row["removed"] and "Per detected in 1 of 29 samples (rare)" in row["note"]
+    with pytest.warns(UserWarning, match="removed by the evidence test"):
+        tr = pc.simulated_annealing(Sm, verbose=False, plot=False, niter=10, identifiability_threshold=np.inf,
+                                    rare_marker="test")["absent_test"]
+    assert tr.loc[tr["class"] == "Dinoflagellates-1", "removed"].iloc[0]
     t2 = pc.simulated_annealing(Sm, verbose=False, plot=False, niter=10, identifiability_threshold=np.inf,
                                 detection_limit={"Per": 0.05})["absent_test"]
     row2 = t2[t2["class"] == "Dinoflagellates-1"].iloc[0]

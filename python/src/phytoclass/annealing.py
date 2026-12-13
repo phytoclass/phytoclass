@@ -25,7 +25,7 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                             curvature="gauss_newton", class_groups=None,
                             identifiability_threshold=10.0, correlation=True, prior_sd=None,
                             test_absent=True, absent_threshold=0.02, absent_evidence=10.0,
-                            detection_limit=0.0):
+                            detection_limit=0.0, rare_marker="keep", rare_marker_fraction=0.1):
     """Drop-in alternative to phytoclass simulated_annealing().
 
     Port of the R function ``simulated_annealing_new()``. Samples are normalised
@@ -71,7 +71,10 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
     ``absent_test``. A class is never removed when a marker pigment of its own
     (no other class in ``Fmat`` has it, e.g. peridinin, alloxanthin) is above
     ``detection_limit`` (a number, or a dict by pigment; default 0) in at
-    least one sample, or when it carries DV chl a.
+    least one sample, or when it carries DV chl a. A small class kept only
+    because its own markers are seen in fewer than ``rare_marker_fraction``
+    (10%) of samples triggers a warning; ``rare_marker="test"`` lets the
+    evidence test decide instead.
     ``test_absent=False`` keeps every class.
     """
     if weighting not in ("bounded", "estimate"):
@@ -89,12 +92,32 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
     if test_absent and len(all_classes) > 1:
         from .compare import detected_unique_markers, screen_absent_groups
         dv_cols = [c for c in prep["Fmat"].columns if c.lower() in DV_NAMES]
-        protect = detected_unique_markers(prep["S"], prep["Fmat"], detection_limit)
+        if rare_marker not in ("keep", "test"):
+            raise ValueError("rare_marker must be 'keep' or 'test'.")
+        protect, rare = detected_unique_markers(prep["S"], prep["Fmat"], detection_limit, rare_marker_fraction)
+        if rare_marker == "test":
+            protect = {g: v for g, v in protect.items() if g not in rare}
         for g in (list(prep["Fmat"].index[prep["Fmat"][dv_cols[0]] > 0]) if dv_cols else []):
             protect.setdefault(g, "kept: carries DV chl a")
         keep, absent = screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, method,
                                             seed, total_includes_dv, absent_threshold, absent_evidence,
                                             protect)
+        rare = {g: v for g, v in rare.items() if g in set(absent["class"])}
+        if rare:
+            N = len(prep["S"])
+            parts = []
+            for g, (pig, n) in rare.items():
+                i = absent.index[absent["class"] == g][0]
+                if rare_marker == "test":
+                    absent.loc[i, "note"] = f"tested: {pig} detected in {n} of {N} samples (rare)"
+                    fate = "removed by the evidence test" if absent.loc[i, "removed"] else "kept by the evidence test"
+                else:
+                    fate = "kept for the whole dataset"
+                parts.append(f"{pig} was detected in only {n} of {N} samples ({100 * n / N:.0f}%), so {g} was {fate}")
+            warnings.warn("; ".join(parts) + ". If the group is not there, remove it from Fmat or raise "
+                          "detection_limit for that pigment; rare_marker='test' lets the evidence test decide; "
+                          "if it is there in those samples only, consider fitting them as a separate cluster.",
+                          stacklevel=2)
         removed = list(absent.loc[absent["removed"], "class"])
         if removed:
             prep = dict(prep, Fmat=prep["Fmat"].loc[keep])

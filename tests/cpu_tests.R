@@ -348,8 +348,18 @@ stopifnot(is.character(msg), grepl("test_absent = FALSE", msg))
 
 # A class whose own marker pigment is detected is never removed; a detection
 # limit above the measured values lets it be tested again.
-sm_t <- suppressMessages(suppressWarnings(simulated_annealing(Sm, verbose = FALSE, niter = 10)))$absent_test
-stopifnot(!sm_t$removed[sm_t$class == "Dinoflagellates-1"], grepl("Per detected", sm_t$note[sm_t$class == "Dinoflagellates-1"]))
+rare_w <- NULL
+sm_t <- suppressMessages(withCallingHandlers(simulated_annealing(Sm, verbose = FALSE, niter = 10),
+  warning = function(w) { if (grepl("detected in only", conditionMessage(w))) rare_w <<- conditionMessage(w)
+                          invokeRestart("muffleWarning") }))$absent_test
+stopifnot(!sm_t$removed[sm_t$class == "Dinoflagellates-1"], grepl("Per detected in 1 of 29 samples \\(rare\\)", sm_t$note[sm_t$class == "Dinoflagellates-1"]),
+          !is.null(rare_w), grepl("kept for the whole dataset", rare_w))
+sm_r <- suppressMessages(suppressWarnings(simulated_annealing(Sm, verbose = FALSE, niter = 10, rare_marker = "test")))$absent_test
+stopifnot(sm_r$removed[sm_r$class == "Dinoflagellates-1"], grepl("^tested", sm_r$note[sm_r$class == "Dinoflagellates-1"]))
+sp_rw <- FALSE
+invisible(suppressMessages(withCallingHandlers(simulated_annealing(Sp, verbose = FALSE, niter = 5, identifiability_threshold = Inf),
+  warning = function(w) { if (grepl("detected in only", conditionMessage(w))) sp_rw <<- TRUE; invokeRestart("muffleWarning") })))
+stopifnot(!sp_rw)
 sp_t <- ab$absent_test
 stopifnot(!sp_t$removed[sp_t$class == "Cryptophytes"], grepl("Allo detected", sp_t$note[sp_t$class == "Cryptophytes"]))
 sm_dl <- suppressMessages(suppressWarnings(simulated_annealing(Sm, verbose = FALSE, niter = 10,
