@@ -57,6 +57,13 @@
 #'   \code{simulated_annealing_old()} and ignored.
 #' @param alt_pro_name Optional extra spelling of the divinyl chlorophyll a
 #'   column, which is then treated as DV chl a (Prochlorococcus).
+#' @param curvature,class_groups See \code{fit_pigments_prior()}. With
+#'   \code{class_groups}, \code{Group abundances} (and with
+#'   \code{uncertainty = TRUE} its lower, upper and sd, computed within each
+#'   draw) are returned as well.
+#' @param identifiability_threshold Warn when a pair of classes can trade a
+#'   median of at least this many percent of Tchla without changing the fit
+#'   (see \code{trade_limits()}). Inf turns the warning off.
 #' @param seed Seed for reproducible results. An integer preserves the caller's
 #'   RNG state.
 #' @return A list with the elements of \code{simulated_annealing_old()}:
@@ -67,7 +74,9 @@
 #'   \code{simulated_annealing_old()}); plus \code{Weighted RMSE} (see Details),
 #'   \code{F interval} (lower, upper and sd of each ratio; by default the range
 #'   of one standard deviation either side), \code{prior}, \code{score},
-#'   \code{trace}, \code{weights}, \code{bounds}, \code{prior_plot} (marginal
+#'   \code{trace}, \code{weights}, \code{bounds}, \code{precision} (see
+#'   \code{fit_pigments_prior()}), \code{identifiability} (the \code{pairs}
+#'   table of \code{trade_limits()}), \code{prior_plot} (marginal
 #'   likelihood through the annealing) and, with \code{uncertainty = TRUE},
 #'   \code{Class abundances lower}, \code{Class abundances upper},
 #'   \code{Class abundances sd} and \code{uncertainty} (median, mean, sd and
@@ -95,7 +104,9 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
                                     widen_threshold = 2, anneal_subsample = 300L,
                                     cores = 1L,
                                     verbose = TRUE, seed = 1L, total_includes_dv = TRUE,
-                                    step = NULL, check_converge = NULL, alt_pro_name = NULL) {
+                                    step = NULL, check_converge = NULL, alt_pro_name = NULL,
+                                    curvature = c("gauss_newton", "hessian"),
+                                    class_groups = NULL, identifiability_threshold = 10) {
   method <- match.arg(method)
   if (!is.null(alt_pro_name)) {
     alt <- tolower(colnames(S)) %in% tolower(alt_pro_name)
@@ -103,6 +114,7 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
   }
   weighting <- match.arg(weighting)
   uncertainty_method <- match.arg(uncertainty_method)
+  curvature <- match.arg(curvature)
   prep <- sa_new_prepare(S, Fmat, do_matrix_checks, clusters)
   if (!is.numeric(tchla_weight) || length(tchla_weight) != 1L || !is.finite(tchla_weight) ||
       tchla_weight <= 0) stop("tchla_weight must be a positive number.")
@@ -143,8 +155,8 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
                             abundance_noise = abundance_noise, hyper_draws = hyper_draws,
                             widen_bounds = widen_bounds, max_widen = max_widen,
                             widen_factor = widen_factor, widen_threshold = widen_threshold,
-                            anneal_subsample = anneal_subsample,
-                            .transform = rescale)
+                            anneal_subsample = anneal_subsample, curvature = curvature,
+                            class_groups = class_groups, .transform = rescale)
 
   per_cluster <- if (is.list(fit[["F matrix"]])) fit[["F matrix"]] else list(fit[["F matrix"]])
   labels <- unique(prep$clusters)
@@ -172,8 +184,15 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
     "score" = fit$score,
     "trace" = fit$trace,
     "weights" = weights,
-    "bounds" = fit$bounds
+    "bounds" = fit$bounds,
+    "precision" = fit$precision
   )
+  if (length(labels) > 1L) out$clusters <- prep$clusters
+  groups_idx <- class_group_index(class_groups, colnames(abundances))
+  if (length(groups_idx)) {
+    out[["Group abundances"]] <- as.data.frame(lapply(groups_idx, function(g)
+      rowSums(abundances[, g, drop = FALSE])), check.names = FALSE, row.names = rownames(abundances))
+  }
   if (!is.null(fit$trace)) {
     path <- attr(fit$trace, "ratios")
     if (!is.null(path)) {
@@ -197,8 +216,15 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
     out[["Class abundances lower"]] <- frame(fit$uncertainty$lower)
     out[["Class abundances upper"]] <- frame(fit$uncertainty$upper)
     out[["Class abundances sd"]] <- frame(fit$uncertainty$sd)
+    if (!is.null(fit$uncertainty$groups)) {
+      out[["Group abundances lower"]] <- frame(fit$uncertainty$groups$lower)
+      out[["Group abundances upper"]] <- frame(fit$uncertainty$groups$upper)
+      out[["Group abundances sd"]] <- frame(fit$uncertainty$groups$sd)
+    }
     out$uncertainty <- fit$uncertainty
   }
+  out$identifiability <- trade_limits(out)$pairs
+  identifiability_warning(out$identifiability, identifiability_threshold)
   out
 }
 

@@ -4,6 +4,7 @@ import warnings
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
+from scipy.stats import norm
 
 from .checks import load_Fm, pigment_panel
 from .engine import Problem
@@ -130,7 +131,8 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
                        dtype="float64", uncertainty=False, ndraws=1000, level=0.6827,
                        uncertainty_method="laplace", abundance_noise=True, hyper_draws=200,
                        widen_bounds=True, max_widen=2, widen_factor=2.0, widen_threshold=2.0,
-                       anneal_shifts=None, anneal_subsample=300, sigma2=None, _transform=None):
+                       anneal_shifts=None, anneal_subsample=300, sigma2=None,
+                       curvature="gauss_newton", class_groups=None, _transform=None):
     """Variable projection with an annealed, data-calibrated prior on log ratios.
 
     Port of the R function ``fit_pigments_prior()``. See its documentation for
@@ -138,8 +140,12 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
     DataFrames per cluster), ``F interval``, ``Class abundances``, ``Error``,
     ``RMSE``, ``prior``, ``sigma2``, ``score``, ``trace``, ``weights``,
     ``method`` and, with ``uncertainty=True``, ``uncertainty`` (lower, median,
-    upper, mean and sd of every class abundance, with diagnostics).
+    upper, mean and sd of every class abundance, ``correlation``, ``groups``
+    for ``class_groups``, ``ratio_only``, with diagnostics) and ``precision``.
+    ``curvature`` is ``"gauss_newton"`` (default) or ``"hessian"``.
     """
+    if curvature not in ("gauss_newton", "hessian"):
+        raise ValueError("curvature must be 'gauss_newton' or 'hessian'.")
     if method not in ("varpro", "gpu"):
         raise ValueError("method must be 'varpro' or 'gpu'.")
     for name, x in (("niter", niter), ("n_starts", n_starts), ("maxit", maxit)):
@@ -225,21 +231,155 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
                      options=dict(maxiter=maxit, ftol=1e5 * _EPS, gtol=0.0))
         return o.x, float(o.fun)
 
-    def data_hessian(u, theta):
+    def data_hessian(u, theta, central=False):
+        """Hessian of the profiled data loss by differencing the exact gradient:
+        forward differences while annealing, central for the final precision."""
         h = 1e-4
-        g0 = objective(u, theta, None, None, False)[1]
+        grad = lambda th: objective(u, th, None, None, False)[1]
+        g0 = grad(theta)
         H = np.empty((m, m))
         for j in range(m):
             e = np.zeros(m)
-            e[j] = h if theta[j] + h <= hi[j] else -h
-            H[:, j] = (objective(u, theta + e, None, None, False)[1] - g0) / e[j]
+            e[j] = h
+            up, down = theta[j] + h <= hi[j], theta[j] - h >= lo[j]
+            if central and up and down:
+                H[:, j] = (grad(theta + e) - grad(theta - e)) / (2 * h)
+            elif up:
+                H[:, j] = (grad(theta + e) - g0) / h
+            else:
+                H[:, j] = (g0 - grad(theta - e)) / h
         return (H + H.T) / 2
 
+    k = len(Fdf)
+    k_free, p_free = np.nonzero(free)
+
+    def gn_hessian(u, theta):
+        """Projected Gauss-Newton curvature: with each sample's active classes
+        fixed, the sum over samples of J'(I - P)J."""
+        F = build(theta)
+        _, _, C = u["problem"].evaluate(F, collect=True)
+        design = (F * w).T
+        a = w[p_free] * np.exp(theta)
+        M1 = np.outer(a, a) * (p_free[:, None] == p_free[None, :])
+        active = C > 1e-12 * max(C.max(), 1e-300)
+        H = np.zeros((m, m))
+        patterns, inverse = np.unique(active, axis=0, return_inverse=True)
+        for g, pat in enumerate(patterns):
+            r = np.flatnonzero(inverse.ravel() == g)
+            A = np.flatnonzero(pat)
+            Ck = C[np.ix_(r, k_free)]
+            CC = Ck.T @ Ck
+            T2 = 0.0
+            if A.size:
+                DA = design[:, A]
+                B = (DA[p_free, :] * a[:, None]).T
+                T2 = B.T @ np.linalg.solve(DA.T @ DA, B)
+            H += (M1 - T2) * CC
+        return (H + H.T) / 2
+
+    def curvature_at(u, theta, central=False):
+        """Data curvature with negative eigenvalues set to zero."""
+        H = gn_hessian(u, theta) if curvature == "gauss_newton" else data_hessian(u, theta, central)
+        vals, vecs = np.linalg.eigh(H)
+        tol = 1e-8 * max(np.max(np.abs(vals)), np.finfo(float).tiny)
+        return (vecs * np.maximum(vals, 0)) @ vecs.T, float(vals.min()), int(np.sum(vals < -tol))
+
+    transform = _transform if _transform is not None else (lambda C, rows: C)
+    q = [(1 - level) / 2, 0.5, (1 + level) / 2]
+    groups_idx = _class_group_index(class_groups, list(Fdf.index))
+
+    def summarise_draws(u, theta, urng):
+        """Summaries of one cluster's abundances over log-ratio draws (rows of
+        theta; zero columns when every ratio is fixed), computed within draws."""
+        nd = theta.shape[0]
+        ng = len(groups_idx)
+        res = dict(rows=u["rows"], main={}, ratio_only={} if abundance_noise else None,
+                   groups={} if ng else None,
+                   cor=np.full((u["n"], k, k), np.nan))
+        for key in ("lower", "median", "upper", "mean", "sd"):
+            res["main"][key] = np.empty((u["n"], k))
+            if abundance_noise:
+                res["ratio_only"][key] = np.empty((u["n"], k))
+            if ng:
+                res["groups"][key] = np.empty((u["n"], ng))
+        noise_sd = np.sqrt(u["sigma2"])
+        block = max(1, int(5e6 // (k * nd)))
+        for first in range(0, u["n"], block):
+            local = slice(first, first + block)
+            rows = u["rows"][local]
+            sub_problem = u["problem"] if block >= u["n"] else Problem(s[rows], w, dtype, device, chunk)
+            X = np.empty((len(rows), k, nd))
+            X0 = np.empty_like(X) if abundance_noise else None
+            G = np.empty((len(rows), ng, nd)) if ng else None
+            for d in range(nd):
+                F = build(theta[d])
+                _, _, C = sub_problem.evaluate(F, collect=True)
+                if abundance_noise:
+                    X0[:, :, d] = transform(C, rows)
+                    design = (F * w).T
+                    y = design @ C.T + noise_sd * urng.standard_normal((design.shape[0], len(rows)))
+                    C = sub_problem.solve(F, y).T
+                Ct = transform(C, rows)
+                X[:, :, d] = Ct
+                if ng:
+                    G[:, :, d] = np.stack([Ct[:, g].sum(axis=1) for g in groups_idx.values()], axis=1)
+            for target, arr in ((res["main"], X), (res["ratio_only"], X0), (res["groups"], G)):
+                if target is None:
+                    continue
+                qs = np.quantile(arr, q, axis=2)
+                target["lower"][local], target["median"][local], target["upper"][local] = qs
+                target["mean"][local] = arr.mean(axis=2)
+                target["sd"][local] = arr.std(axis=2, ddof=1) if nd > 1 else 0.0
+            res["cor"][local] = _draw_correlation(X)
+        if theta.shape[1]:
+            res["F_q"] = np.quantile(np.exp(theta), [q[0], q[2]], axis=0)
+            res["F_sd"] = np.exp(theta).std(axis=0, ddof=1)
+        return res
+
+    def assemble_draws(per):
+        def empty(cols):
+            return {key: np.full((len(Sdf), len(cols)), np.nan)
+                    for key in ("lower", "median", "upper", "mean", "sd")}
+        out, ratio_only = empty(Fdf.index), empty(Fdf.index) if abundance_noise else None
+        grp = empty(list(groups_idx)) if groups_idx else None
+        cors = np.full((len(Sdf), k, k), np.nan)
+        for p in per:
+            for target, src in ((out, p["main"]), (ratio_only, p["ratio_only"]), (grp, p["groups"])):
+                if target is not None:
+                    for key in target:
+                        target[key][p["rows"]] = src[key]
+            cors[p["rows"]] = p["cor"]
+        frame = lambda d, cols: {key: pd.DataFrame(v, index=Sdf.index, columns=cols)
+                                 for key, v in d.items()}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            corr = np.nanmedian(cors, axis=0)
+        unc = frame(out, Fdf.index)
+        unc.update(correlation=pd.DataFrame(corr, index=Fdf.index, columns=Fdf.index),
+                   groups=frame(grp, list(groups_idx)) if grp is not None else None,
+                   ratio_only=frame(ratio_only, Fdf.index) if ratio_only is not None else None)
+        return unc
+
     if m == 0:
-        for u in units:
-            u.update(theta=np.zeros(0), sigma2=np.nan, post=None)
-        return _prior_result(units, build, Sdf, Fdf, w, lower, upper, free, mid, s0,
-                             dict(delta=np.zeros(0), logtau=0.0), np.nan, None, method, labels)
+        # Every ratio fixed: the abundances are still uncertain through each
+        # sample's residual noise.
+        dof0 = max(1, s.shape[1] - k)
+        for i, u in enumerate(units):
+            loss = u["problem"].evaluate(build(np.zeros(0)))[0]
+            s2 = (max(2 * loss / (u["n"] * dof0), _EPS) if sigma2 is None else
+                  float(np.broadcast_to(np.asarray(sigma2, dtype=float), (len(units),))[i]))
+            u.update(theta=np.zeros(0), sigma2=s2, post=None)
+        result = _prior_result(units, build, Sdf, Fdf, w, lower, upper, free, mid, s0,
+                               dict(delta=np.zeros(0), logtau=0.0), np.nan, None, method, labels,
+                               level)
+        if uncertainty:
+            seeds = rng.integers(0, 2 ** 31 - 1, len(units))
+            per = [summarise_draws(u, np.zeros((ndraws, 0)), np.random.default_rng(int(sd_)))
+                   for u, sd_ in zip(units, seeds)]
+            unc = assemble_draws(per)
+            unc.update(level=level, method="fixed ratios", ndraws=ndraws)
+            result["uncertainty"] = unc
+        return result
 
     dof_free = s.shape[1] - Fdf.shape[0]
     if sigma2 is not None:
@@ -247,7 +387,7 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
         if not np.all(np.isfinite(sigma2)) or np.any(sigma2 <= 0):
             raise ValueError("sigma2 must be positive, one per cluster.")
 
-    def score_prior(hyper, units):
+    def score_prior(hyper, units, fresh=False):
         mu = mid + hyper["delta"] * s0
         sd = s0 * np.exp(hyper["logtau"])
         total = -np.sum(hyper["delta"] ** 2) / 2 - (hyper["logtau"] / np.log(2)) ** 2 / 2
@@ -255,8 +395,11 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
         for u in units:
             u = dict(u)
             theta, f = optimise(u, u["theta"], mu, sd)
-            if u["H"] is None or np.max(np.abs(theta - u["H_at"])) > 0.1:
-                u["H"] = data_hessian(u, theta)
+            # The finite-difference Hessian is reused while the ratios move
+            # little during annealing, and recomputed for the final fit.
+            if (fresh or curvature == "gauss_newton" or u["H"] is None
+                    or np.max(np.abs(theta - u["H_at"])) > 0.1):
+                u["H"], u["H_min"], u["H_clipped"] = curvature_at(u, theta, central=fresh)
                 u["H_at"] = theta
             post = u["H"] / u["sigma2"] + np.diag(1 / sd ** 2)
             u.update(theta=theta, post=post)
@@ -399,7 +542,10 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
                 u["sigma2"] = float(np.broadcast_to(np.asarray(sigma2_user, dtype=float), (len(full_units),))[i])
             u["theta"] = fitted["theta"]
             refit.append(u)
-        f_score, f_state = score_prior(best[0], refit)
+        f_score, f_state = score_prior(best[0], refit, fresh=True)
+        best = (best[0], f_score, f_state)
+    else:
+        f_score, f_state = score_prior(best[0], best[2], fresh=True)
         best = (best[0], f_score, f_state)
     lower = lower.copy()
     upper = upper.copy()
@@ -418,8 +564,10 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
     mu = mid + hyper["delta"] * s0
     sd = s0 * np.exp(hyper["logtau"])
     result = _prior_result(state, build, Sdf, Fdf, w, lower, upper, free, mu, sd, hyper,
-                           score, trace, method, labels)
+                           score, trace, method, labels, level)
     result["bounds"] = bounds
+    result["precision"] = _precision_table(state, (bounds["class"] + ":" + bounds["pigment"]).tolist(),
+                                           curvature, labels)
 
     # Sample the prior settings at temperature 1 so that intervals mix over
     # plausible priors (symmetric random-walk moves only).
@@ -464,27 +612,36 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
         result["hyper_samples"] = len(hyper_states)
 
     if uncertainty:
-        transform = _transform if _transform is not None else (lambda C, rows: C)
-        q = [(1 - level) / 2, 0.5, (1 + level) / 2]
-        k = len(Fdf)
-        out = {name: np.full((len(Sdf), k), np.nan) for name in ("lower", "median", "upper", "mean", "sd")}
         ks, esss = [], []
         seeds = rng.integers(0, 2 ** 31 - 1, len(state))
         intervals = {}
         reflected = False
+        per = []
         for ci, (u, label, sd_seed) in enumerate(zip(state, labels, seeds)):
             urng = np.random.default_rng(int(sd_seed))
             pick = (np.zeros(ndraws, dtype=int) if len(hyper_states) == 1
                     else urng.choice(len(hyper_states), ndraws, p=hyper_weights)
                     if hyper_weights is not None
                     else urng.integers(0, len(hyper_states), ndraws))
+            # Final-quality curvature for each prior's fit, shared between fits
+            # whose ratios differ by less than 0.05 in log units.
+            cache = [(u["theta"], u["H"])]
+
+            def curvature_for(th, u=u, cache=cache):
+                for t0, H0 in cache:
+                    if np.max(np.abs(t0 - th)) < 0.05:
+                        return H0
+                H0 = curvature_at(u, th, central=True)[0]
+                cache.append((th, H0))
+                return H0
             parts, kk_all, ess_all = [], [], []
             for j in np.unique(pick):
                 hs = hyper_states[j]
                 uj = hs["units"][ci]
                 nj = int(np.sum(pick == j))
+                post = curvature_for(uj["theta"]) / uj["sigma2"] + np.diag(1 / hs["sd"] ** 2)
                 th, wts, kk, ess = ratio_draws(
-                    uj["theta"], uj["post"],
+                    uj["theta"], post,
                     lambda t, uj=uj, hs=hs: -objective(uj, t, hs["mu"], hs["sd"], True)[0],
                     lo, hi, max(nj, 10), uncertainty_method, float(np.min(1 / hs["sd"] ** 2)), urng)
                 keep = resample_index(wts, urng)[:nj] if uncertainty_method == "psis" else np.arange(nj)
@@ -496,30 +653,12 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
             ess_all = [np.nan if e == -1.0 else e for e in ess_all]
             ks.append(np.nanmax(kk_all) if np.any(np.isfinite(kk_all)) else np.nan)
             esss.append(np.nansum(ess_all) if np.any(np.isfinite(ess_all)) else np.nan)
-            noise_sd = np.sqrt(u["sigma2"])
-            block = max(1, int(5e6 // (k * ndraws)))
-            for first in range(0, u["n"], block):
-                rows = u["rows"][first:first + block]
-                sub_problem = u["problem"] if block >= u["n"] else Problem(
-                    s[rows], w, dtype, device, chunk)
-                X = np.empty((len(rows), k, ndraws))
-                for d in range(ndraws):
-                    F = build(theta[d])
-                    _, _, C = sub_problem.evaluate(F, collect=True)
-                    if abundance_noise:
-                        design = (F * w).T
-                        y = design @ C.T + noise_sd * urng.standard_normal((design.shape[0], len(rows)))
-                        C = sub_problem.solve(F, y).T
-                    X[:, :, d] = transform(C, rows)
-                qs = np.quantile(X, q, axis=2)
-                out["lower"][rows], out["median"][rows], out["upper"][rows] = qs
-                out["mean"][rows] = X.mean(axis=2)
-                out["sd"][rows] = X.std(axis=2)
-            fq = np.quantile(np.exp(theta), [q[0], q[2]], axis=0)
+            res_i = summarise_draws(u, theta, urng)
+            per.append(res_i)
             Fh = build(u["theta"])
             lo_i, hi_i, sd_i = Fh.copy(), Fh.copy(), np.zeros_like(Fh)
-            lo_i[free], hi_i[free] = fq[0], fq[1]
-            sd_i[free] = np.exp(theta).std(axis=0)
+            lo_i[free], hi_i[free] = res_i["F_q"][0], res_i["F_q"][1]
+            sd_i[free] = res_i["F_sd"]
             frame = lambda a: pd.DataFrame(a, index=Fdf.index, columns=Fdf.columns)
             intervals[label] = dict(lower=frame(lo_i), upper=frame(hi_i), sd=frame(sd_i))
         result["F interval"] = intervals[labels[0]] if len(labels) == 1 else intervals
@@ -530,8 +669,8 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
         if uncertainty_method == "psis" and np.nanmax(np.asarray(ks, dtype=float)) > 0.7:
             warnings.warn("PSIS diagnostic k > 0.7 for some clusters; the importance weights are "
                           "unreliable there. Use uncertainty_method='laplace'.")
-        unc = {name: pd.DataFrame(v, index=Sdf.index, columns=Fdf.index) for name, v in out.items()}
-        unc.update(level=level, method=uncertainty_method, ndraws=ndraws,
+        unc = assemble_draws(per)
+        unc.update(level=level, method=uncertainty_method, curvature=curvature, ndraws=ndraws,
                    k=pd.Series(ks, index=labels), ess=pd.Series(esss, index=labels))
         result["uncertainty"] = unc
     return result
@@ -576,7 +715,8 @@ def typical_centre(min_max, Fdf, free):
 
 
 def _prior_result(units, build, Sdf, Fdf, w, lower, upper, free, mu, sd, hyper, score, trace,
-                  method, labels):
+                  method, labels, level=0.6827):
+    z = float(norm.ppf((1 + level) / 2))
     s = Sdf.to_numpy(dtype=float)
     C = np.zeros((len(Sdf), len(Fdf)))
     error = s.copy()
@@ -589,8 +729,8 @@ def _prior_result(units, build, Sdf, Fdf, w, lower, upper, free, mu, sd, hyper, 
         lo_i, hi_i = F.copy(), F.copy()
         if u.get("post") is not None:
             post_sd = np.sqrt(np.maximum(np.diag(np.linalg.inv(u["post"])), 0))
-            lo_i[free] = np.exp(u["theta"] - 1.96 * post_sd)
-            hi_i[free] = np.exp(u["theta"] + 1.96 * post_sd)
+            lo_i[free] = np.exp(u["theta"] - z * post_sd)
+            hi_i[free] = np.exp(u["theta"] + z * post_sd)
         frame = lambda a: pd.DataFrame(a, index=Fdf.index, columns=Fdf.columns)
         per[label] = (frame(F), dict(lower=frame(np.maximum(lo_i, lower)),
                                      upper=frame(np.minimum(hi_i, upper))))
@@ -614,3 +754,52 @@ def _prior_result(units, build, Sdf, Fdf, w, lower, upper, free, mu, sd, hyper, 
         "score": score, "trace": trace, "weights": pd.Series(w, index=Fdf.columns),
         "method": method,
     }
+
+
+def _class_group_index(class_groups, classes):
+    """Index of the classes in each of class_groups (a dict of class names)."""
+    if not class_groups:
+        return {}
+    if not isinstance(class_groups, dict):
+        raise ValueError("class_groups must be a dict of class names, e.g. "
+                         "{'Combined': ['Diatoms-2', 'Haptophytes']}.")
+    out = {}
+    for name, members in class_groups.items():
+        members = [members] if isinstance(members, str) else list(members)
+        missing = [c for c in members if c not in classes]
+        if missing:
+            warnings.warn(f"class_groups['{name}']: not in the fitted classes and ignored: "
+                          + ", ".join(missing))
+        idx = [classes.index(c) for c in members if c in classes]
+        if idx:
+            out[name] = idx
+        else:
+            warnings.warn(f"Dropping empty class_groups: {name}")
+    return out
+
+
+def _draw_correlation(X):
+    """Correlation between classes across draws for each sample; X is
+    samples x classes x draws."""
+    Xc = X - X.mean(axis=2, keepdims=True)
+    nrm = np.sqrt(np.sum(Xc ** 2, axis=2))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        num = np.einsum("ikd,ild->ikl", Xc, Xc)
+        cor = num / (nrm[:, :, None] * nrm[:, None, :])
+    cor[~np.isfinite(cor)] = np.nan
+    return cor
+
+
+def _precision_table(units, ratio_names, curvature, labels):
+    rows = []
+    for u in units:
+        vals, vecs = np.linalg.eigh(u["post"])
+        v, lam = vecs[:, 0], vals[0]
+        data_part = float(v @ u["H"] @ v) / u["sigma2"]
+        load = [i for i in np.argsort(-np.abs(v)) if abs(v[i]) >= 0.3]
+        rows.append(dict(curvature=curvature,
+                         min_data_eigenvalue=u.get("H_min", np.nan) / u["sigma2"],
+                         clipped=u.get("H_clipped", 0), condition=vals[-1] / lam,
+                         weakest_sd=1 / np.sqrt(lam), weakest_data_share=data_part / lam,
+                         weakest_ratios=", ".join(ratio_names[i] for i in load)))
+    return pd.DataFrame(rows, index=labels)

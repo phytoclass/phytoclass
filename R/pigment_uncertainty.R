@@ -58,8 +58,9 @@ psis_weights <- function(log_w) {
 }
 
 # Positive-definite version of a precision matrix: eigenvalues below the
-# smallest prior precision are raised to it (a finite-difference Hessian can be
-# indefinite where a ratio sits on a bound or the active set changes).
+# smallest prior precision are raised to it. A safeguard only: the data
+# curvature is already clipped to be positive semi-definite before the prior
+# precision is added.
 pd_precision <- function(post, floor) {
   e <- eigen((post + t(post)) / 2, symmetric = TRUE)
   e$vectors %*% (pmax(e$values, floor) * t(e$vectors))
@@ -144,6 +145,7 @@ row_summary <- function(X, probs) {
     sorted[lo, ] + (h - lo) * (sorted[hi, ] - sorted[lo, ])
   }, numeric(nrow(X)))
   mu <- rowMeans(X)
+  # Two-pass standard deviation (no cancellation for nearly constant rows).
   list(q = matrix(q, nrow(X)), mean = mu,
-       sd = sqrt(pmax(rowMeans(X^2) - mu^2, 0)))
+       sd = sqrt(rowSums((X - mu)^2) / max(D - 1L, 1L)))
 }

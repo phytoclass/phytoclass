@@ -49,7 +49,9 @@ Matrix_checks <- function(S, Fmat) {
   s_indx   <- which(s_colsum / s_nrow <= 0.01) # less than 1% have value for this pigments?
   s_indx   <- !(s_colsum / s_nrow <= 0.01) # less than 1% have value for this pigments?
   keep_col <- colnames(s_mat)[!(s_colsum / s_nrow <= 0.01)] # pigments to keep
-  message("Removing pigments that occur in less than 1% of samples: ", paste(colnames(s_mat)[s_indx], collapse = ", "))
+  rare <- colnames(s_mat)[s_colsum / s_nrow <= 0.01]
+  if (length(rare))
+    message("Removing pigments that occur in less than 1% of samples: ", paste(rare, collapse = ", "))
   s_mat    <- s_mat[,keep_col]
   f_mat    <- f_mat[,keep_col]
   
@@ -98,8 +100,10 @@ Matrix_checks <- function(S, Fmat) {
   # === Remove phytoplankton taxa if it maps to one pigment or less.
   # ===================================================================================
   # Chl_a should always be one pigment.
-  message("Removing phytoplankton taxa that map to one pigment or less:", 
-          paste(rownames(f_mat)[rowSums(f_mat) <= 1], collapse = ", "))
+  sparse <- rownames(f_mat)[rowSums(f_mat) <= 1]
+  if (length(sparse))
+    message("Removing phytoplankton taxa that map to one pigment or less: ",
+            paste(sparse, collapse = ", "))
   f_mat <- f_mat[!rowSums(f_mat) <= 1,]
   
   # final check to remove F cols with no pigments

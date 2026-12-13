@@ -16,11 +16,12 @@ from .compare import compare_models
 from .checks import (bounded_weights, default_min_max, load_Fm, load_Fp, load_min_max,
                      load_Sm, load_Sp, matrix_checks)
 from .fit import fit_pigments, fit_pigments_prior
+from .identifiability import trade_limits
 
-__version__ = "3.0.0.9000"
+__version__ = "3.0.0.9001"
 
 __all__ = [
     "simulated_annealing", "simulated_annealing_new", "chemtax", "compare_models", "fit_pigments", "fit_pigments_prior", "matrix_checks",
     "bounded_weights", "default_min_max", "load_Fm", "load_Fp", "load_Sm", "load_Sp",
-    "load_min_max", "phyto_figure", "prior_trace_figure", "convergence_figure",
+    "load_min_max", "phyto_figure", "prior_trace_figure", "convergence_figure", "trade_limits",
 ]

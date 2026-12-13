@@ -211,3 +211,72 @@ stopifnot(sd1$uncertainty$level == 0.6827,
           all(c("iter", "phyto", "pigment", "ratio") %in% names(sd1$F_mat_iter)),
           max(sd1$F_mat_iter$iter) == 10, inherits(sd1$converge_plot, "ggplot"),
           inherits(sd1$prior_plot, "ggplot"))
+
+# 3.0.0.9001: curvature, precision diagnostics, class groups, correlation,
+# ratio-only intervals, fixed-ratio uncertainty, analytic interval level.
+for (cv in c("gauss_newton", "hessian")) {
+  pc <- fit_pigments_prior(Sp2, Fp2, bp, niter = 10, uncertainty = TRUE, ndraws = 200,
+                           curvature = cv, class_groups = list(AB = c("A", "B")))
+  stopifnot(nrow(pc$precision) == 1L, pc$precision$curvature == cv,
+            pc$precision$condition >= 1, pc$precision$weakest_data_share >= 0,
+            pc$uncertainty$curvature == cv,
+            isSymmetric(unname(pc$uncertainty$correlation)),
+            all(abs(diag(pc$uncertainty$correlation) - 1) < 1e-12),
+            identical(dim(pc$uncertainty$groups$sd), c(nrow(Sp2), 1L)),
+            identical(dim(pc$uncertainty$ratio_only$sd), dim(pc$uncertainty$sd)),
+            median(pc$uncertainty$ratio_only$sd) <= median(pc$uncertainty$sd) + 1e-12,
+            all(pc$uncertainty$groups$sd <= rowSums(pc$uncertainty$sd) + 1e-12))
+}
+stopifnot(pc$precision$min_data_eigenvalue > -1e6)
+gnp <- fit_pigments_prior(Sp2, Fp2, bp, niter = 10, curvature = "gauss_newton")
+stopifnot(gnp$precision$min_data_eigenvalue > -1e-6 * gnp$precision$condition, gnp$precision$clipped == 0L)
+# The quick ratio interval (no draws) follows level.
+i68 <- fit_pigments_prior(Sp2, Fp2, bp, anneal = FALSE)
+i95 <- fit_pigments_prior(Sp2, Fp2, bp, anneal = FALSE, level = 0.95)
+w68 <- log(i68[["F interval"]]$upper["A", "p"] / i68[["F interval"]]$lower["A", "p"])
+w95 <- log(i95[["F interval"]]$upper["A", "p"] / i95[["F interval"]]$lower["A", "p"])
+stopifnot(abs(w95 / w68 - qnorm(0.975) / qnorm(0.84135)) < 0.02)
+# Every ratio fixed: abundances still get intervals from the residual noise.
+bfix <- data.frame(k = c("A","A","B","B","A","B"), p = c("p","r","q","r","Tchla","Tchla"),
+                   l = c(.35,.2,.8,.1,1,1), u = c(.35,.2,.8,.1,1,1))
+fx <- fit_pigments_prior(Sp2, Fp2, bfix, uncertainty = TRUE, ndraws = 100)
+stopifnot(fx$uncertainty$method == "fixed ratios", all(fx$uncertainty$sd >= 0),
+          median(fx$uncertainty$sd) > 0, all(is.finite(fx$uncertainty$lower)))
+# Stable sd for nearly constant rows.
+rs <- phytoclass:::row_summary(matrix(1e6 + c(0, 1e-3, 2e-3, 3e-3), 1), c(.5))
+stopifnot(abs(rs$sd - sd(c(0, 1e-3, 2e-3, 3e-3))) < 1e-8)
+
+# trade_limits(): the transfer it reports leaves every fitted pigment unchanged
+# and every ratio within its bounds.
+tl_res <- suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 20,
+                                               class_groups = list(DH = c("Diatoms-2", "Haptophytes"))))
+tl <- trade_limits(tl_res)
+stopifnot(nrow(tl$pairs) > 0, all(tl$pairs$max_share >= 0 & tl$pairs$max_share <= 1),
+          identical(tl$pairs, tl_res$identifiability),
+          all(abs(tl_res[["Group abundances"]]$DH - rowSums(tl_res[["Class abundances"]][, c("Diatoms-2", "Haptophytes")])) < 1e-12))
+top <- tl$pairs[1, ]
+Ffit <- tl_res[["F matrix"]]
+Cfit <- as.matrix(tl_res[["Class abundances"]])
+a <- top$max_share * (1 - 1e-9)
+C2 <- Cfit; F2 <- Ffit
+C2[, top$receiver] <- Cfit[, top$receiver] + a * Cfit[, top$donor]
+C2[, top$donor] <- (1 - a) * Cfit[, top$donor]
+F2[top$donor, ] <- (Ffit[top$donor, ] - a * Ffit[top$receiver, ]) / (1 - a)
+bb <- tl_res$bounds
+idx <- cbind(match(bb$class, rownames(Ffit)), match(bb$pigment, colnames(Ffit)))
+stopifnot(max(abs(C2 %*% F2 - Cfit %*% Ffit)) < 1e-9 * max(Cfit %*% Ffit),
+          all(F2[idx] >= bb$min_used * (1 - 1e-6)), all(F2[idx] <= bb$max_used * (1 + 1e-6)),
+          all(F2 >= -1e-12))
+# Warning for classes that cannot be separated, and none when switched off.
+w <- tryCatch(simulated_annealing(Sp, verbose = FALSE, niter = 5), warning = function(w) conditionMessage(w))
+stopifnot(is.character(w), grepl("cannot be separated", w))
+quiet <- withCallingHandlers(simulated_annealing(Sp, verbose = FALSE, niter = 5,
+                                                identifiability_threshold = Inf),
+                             warning = function(w) if (grepl("cannot be separated", conditionMessage(w)))
+                               stop("unexpected identifiability warning"))
+# Matrix_checks names the pigments it removes, not the ones it keeps.
+msgs <- character(0)
+withCallingHandlers(Matrix_checks(Sm, Fm), message = function(m) {
+  msgs <<- c(msgs, conditionMessage(m)); invokeRestart("muffleMessage") })
+rare <- msgs[grepl("less than 1%", msgs)]
+stopifnot(length(rare) <= 1L, !any(grepl("Tchla", rare)))

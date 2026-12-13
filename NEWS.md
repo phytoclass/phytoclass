@@ -1,3 +1,42 @@
+# phytoclass 3.0.0.9001 (development)
+
+## Uncertainty and identifiability
+* `trade_limits()`: for every pair of classes, the largest share of one that
+  can be reassigned to the other while every fitted pigment stays exactly the
+  same and every ratio stays within its bounds. `simulated_annealing()` returns
+  the table as `identifiability` and warns when a pair can trade a median of at
+  least `identifiability_threshold` (default 10) percent of Tchla. On `Sp`, up
+  to 67% of the haptophytes can be moved into diatoms with an identical fit.
+* `class_groups` (e.g. `list(Combined = c("Diatoms-2", "Haptophytes"))`) returns
+  `Group abundances` and, with `uncertainty = TRUE`, their lower, upper and sd
+  computed within each draw. On `Sp` the combined diatom and haptophyte
+  interval is 4.7% of Tchla, against about 53% for each group alone.
+* `uncertainty$correlation`: median correlation between class abundances
+  across draws. `uncertainty$ratio_only`: intervals without the abundance
+  noise, from the same draws.
+* `precision`: per cluster, the smallest eigenvalue of the data curvature,
+  how many eigenvalues were clipped, the condition number, and the weakest
+  posterior direction (its sd, the share of its precision that comes from the
+  data, and the ratios that load on it).
+* `curvature = "gauss_newton"` (new default) uses the projected Gauss-Newton
+  approximation, positive semi-definite by construction; `"hessian"` keeps the
+  finite-difference Hessian, now recomputed by central differences at the
+  final ratios instead of being reused from a nearby annealing step. Either
+  way negative eigenvalues of the data curvature (a ratio pressed on its bound,
+  or a flat direction) are set to zero so that the prior alone sets the
+  precision along them. In synthetic tests both gave the same accuracy and
+  coverage as 3.0.0.9000; the marginal likelihood values change slightly.
+* Uncertainty is available when every ratio is fixed (residual noise only).
+
+## Bug fixes
+* The quick ratio interval returned without draws used 1.96 whatever `level`
+  was; it now follows `level`.
+* Interval standard deviations are computed in two passes (no cancellation for
+  nearly constant draws) and with the n - 1 denominator.
+* `Matrix_checks()` listed the pigments it kept under "Removing pigments that
+  occur in less than 1% of samples"; it now lists those removed, and prints
+  nothing when none are.
+
 # phytoclass 3.0.0.9000 (development)
 * Uncertainty is reported as one standard deviation by default
   (`level = 0.6827`); `Class abundances sd` and the sd of each ratio

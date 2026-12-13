@@ -36,7 +36,10 @@ simulated_annealing(
   total_includes_dv = TRUE,
   step = NULL,
   check_converge = NULL,
-  alt_pro_name = NULL
+  alt_pro_name = NULL,
+  curvature = c("gauss_newton", "hessian"),
+  class_groups = NULL,
+  identifiability_threshold = 10
 )
 
 simulated_annealing_new(...)
@@ -137,6 +140,15 @@ These columns are matched without regard to case.}
 \item{alt_pro_name}{Optional extra spelling of the divinyl chlorophyll a
 column, which is then treated as DV chl a (Prochlorococcus).}
 
+\item{curvature, class_groups}{See \code{fit_pigments_prior()}. With
+\code{class_groups}, \code{Group abundances} (and with
+\code{uncertainty = TRUE} its lower, upper and sd, computed within each
+draw) are returned as well.}
+
+\item{identifiability_threshold}{Warn when a pair of classes can trade a
+median of at least this many percent of Tchla without changing the fit
+(see \code{trade_limits()}). Inf turns the warning off.}
+
 \item{...}{For \code{simulated_annealing_new()}: arguments passed to
 \code{simulated_annealing()}.}
 }
@@ -149,7 +161,9 @@ pigment ratios through the annealing, as plotted by
 \code{simulated_annealing_old()}); plus \code{Weighted RMSE} (see Details),
 \code{F interval} (lower, upper and sd of each ratio; by default the range
 of one standard deviation either side), \code{prior}, \code{score},
-\code{trace}, \code{weights}, \code{bounds}, \code{prior_plot} (marginal
+\code{trace}, \code{weights}, \code{bounds}, \code{precision} (see
+\code{fit_pigments_prior()}), \code{identifiability} (the \code{pairs}
+table of \code{trade_limits()}), \code{prior_plot} (marginal
 likelihood through the annealing) and, with \code{uncertainty = TRUE},
 \code{Class abundances lower}, \code{Class abundances upper},
 \code{Class abundances sd} and \code{uncertainty} (median, mean, sd and

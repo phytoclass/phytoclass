@@ -154,6 +154,46 @@ tests, nominal 95% intervals covered the true abundances 92% of the time
 (`uncertainty_method = "laplace"`, default) and 83% with `"psis"` (importance
 reweighting, diagnostic `k` should stay below 0.7).
 
+## Classes the pigments cannot separate (3.0.0.9001)
+Some classes can trade abundance without any change in the fitted pigments.
+If a donor class contains every pigment of a receiver class, moving a share
+alpha of the donor's chlorophyll to the receiver, and rescaling the donor's
+ratios to (F_d - alpha F_r) / (1 - alpha), leaves C F exactly unchanged. Only
+the ratio bounds and the prior then decide how much each class gets.
+`trade_limits()` gives the largest such share for every pair, within the ratio
+bounds used, and `simulated_annealing()` warns when a pair can trade a median
+of at least 10% of Tchla (`identifiability_threshold`).
+
+| Data | Pair | Largest share moved | Median % of Tchla | Draw correlation |
+| --- | --- | --- | --- | --- |
+| `Sp` | Haptophytes to Diatoms-2 | 67% | 29 | -0.99 |
+| `Sm` | Prasinophytes to Chlorophytes | 52% | 7.8 | -0.50 |
+| `Sm` | Haptophytes to Diatoms-2 | 35% | 7.0 | -0.48 |
+
+On `Sp` the individual intervals for diatoms and haptophytes span about 53% of
+Tchla, but the interval of their sum, computed within each draw with
+`class_groups = list(Combined = c("Diatoms-2", "Haptophytes"))`, spans 4.7%.
+Along the weakest posterior direction (all haptophyte ratios scaling together)
+about 4% of the precision comes from the data (`precision$weakest_data_share`);
+the rest comes from the prior.
+
+The curvature of the data fit (`curvature`) is now recomputed at the final
+ratios, and its negative eigenvalues are set to zero. On `Sp` the finite-
+difference Hessian has a negative eigenvalue along Syn:Zea, a ratio on its
+lower bound, where the curvature need not be positive. `"gauss_newton"`
+(default) is positive semi-definite by construction. Coverage of nominal 68%
+intervals in 12 synthetic datasets of 30 samples (5% noise):
+
+| Version | Ratios constant: all / groups over 5% / under 2% | Ratios vary 20% between samples: all / over 5% / under 2% |
+| --- | --- | --- |
+| 3.0.0.9000 | 74 / 66 / 88 | 69 / 58 / 89 |
+| `"hessian"` | 72 / 64 / 88 | 67 / 56 / 88 |
+| `"gauss_newton"` | 74 / 66 / 89 | 68 / 57 / 88 |
+
+Intervals for large groups remain too narrow, most when ratios vary between
+samples, which the model does not represent; intervals for small groups are
+too wide.
+
 ## Weights (`weighting`)
 `"bounded"` (default) uses inverse-mean weights with Tchla at `tchla_weight`
 (default 1, as in `simulated_annealing_old()`). `"estimate"` sets each pigment's weight to the inverse of its

@@ -9,7 +9,9 @@ phytoplankton groups from pigment concentrations.
 The main function is `simulated_annealing()`. From version 3.0.0.9000 it
 finds the pigment ratios with a fast, repeatable gradient search and uses
 simulated annealing to tune a prior on the ratios, which makes it faster and
-more accurate, and it can report uncertainty (`uncertainty = TRUE`). The
+more accurate, and it can report uncertainty (`uncertainty = TRUE`). It also
+flags classes that the pigments cannot separate (`trade_limits()`), whose sum
+can be reported with `class_groups`. The
 original algorithm is available as `simulated_annealing_old()`, and
 `chemtax()` provides a CHEMTAX-style method for comparison. These can be used
 in conjuction with the cluster function, which clusters larger datasets. To

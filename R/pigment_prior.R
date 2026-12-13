@@ -75,6 +75,24 @@
 #' @param sigma2 Optional residual variance (one value, or one per cluster) in
 #'   place of the estimate from the unpenalised fit. Used by
 #'   \code{compare_models()} so that models share one noise level.
+#' @param curvature How the curvature of the data fit is computed for the
+#'   Laplace approximation (marginal likelihood and intervals).
+#'   \code{"gauss_newton"} (default): the projected Gauss-Newton
+#'   approximation, which holds each sample's active classes fixed and drops
+#'   second-order residual terms; positive semi-definite by construction and
+#'   one evaluation per curvature. \code{"hessian"}: the Hessian of the
+#'   profiled loss, by central differences of its exact gradient. In synthetic
+#'   tests both gave the same accuracy and interval coverage as version
+#'   3.0.0.9000. Either way the data curvature is recomputed at the final
+#'   ratios and negative eigenvalues (a ratio pressed on its bound, or a flat
+#'   direction) are set to zero, so the prior alone sets the precision along
+#'   them. Diagnostics are returned as \code{precision}.
+#' @param class_groups Optional named list of class names, e.g.
+#'   \code{list(Combined = c("Diatoms-2", "Haptophytes"))}. With
+#'   \code{uncertainty = TRUE}, the summed abundance of each group is computed
+#'   within every draw, so its interval reflects the negative correlation
+#'   between classes that the pigments cannot separate (the interval of a sum
+#'   is usually much narrower than the sum of the intervals).
 #' @param .transform Internal: function(C, rows) applied to each draw's
 #'   abundances before the intervals are summarised. Used by
 #'   \code{simulated_annealing()} to scale abundances to Tchla; leave NULL.
@@ -88,8 +106,16 @@
 #'   \code{weights}, \code{method} and, with \code{uncertainty = TRUE},
 #'   \code{uncertainty}: lower, median and upper bounds, mean and sd of every
 #'   class abundance, with the PSIS diagnostic \code{k} and effective sample size
-#'   per cluster for \code{"psis"}. \code{F interval} then comes
-#'   from the same draws.
+#'   per cluster for \code{"psis"}, \code{correlation} (median over samples
+#'   of the correlation between class abundances across draws), \code{groups}
+#'   (summaries for \code{class_groups}) and \code{ratio_only} (summaries
+#'   without the abundance noise, from the same draws). \code{F interval} then
+#'   comes from the same draws. \code{precision} gives, per cluster, the
+#'   smallest eigenvalue of the data curvature before clipping, how many
+#'   eigenvalues were clipped, the condition number of the posterior precision,
+#'   and the weakest posterior direction: the share of its precision that comes
+#'   from the data (near 0 means the prior alone sets it) and the ratios that
+#'   load on it.
 #' @export
 fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = NULL,
                                clusters = NULL, prior_centre = NULL,
@@ -104,10 +130,12 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
                                widen_bounds = TRUE, max_widen = 2L, widen_factor = 2,
                                widen_threshold = 2, anneal_shifts = NULL,
                                anneal_subsample = 300L, cores = 1L, sigma2 = NULL,
+                               curvature = c("gauss_newton", "hessian"), class_groups = NULL,
                                .transform = NULL) {
   check <- do_matrix_checks
   method <- match.arg(method)
   uncertainty_method <- match.arg(uncertainty_method)
+  curvature <- match.arg(curvature)
   for (x in list(niter, n_starts, maxit, ndraws, cores)) {
     if (length(x) != 1L || !is.numeric(x) || !is.finite(x) || x < 1 || x != floor(x))
       stop("niter, n_starts, maxit, ndraws and cores must be positive integers.")
@@ -197,11 +225,108 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
          eval = pigment_evaluator(Sc, weights, method, chunk_size))
   })
 
+  k <- nrow(Fmat)
+  transform <- if (is.null(.transform)) function(C, rows) C else .transform
+  probs <- c((1 - level) / 2, 0.5, (1 + level) / 2)
+  groups_idx <- class_group_index(class_groups, rownames(Fmat))
+
+  # Abundance summaries for one cluster from a matrix of log-ratio draws (one
+  # row per draw; zero columns when every ratio is fixed). Every summary,
+  # including group sums and the correlation between classes, is computed
+  # within each draw.
+  summarise_draws <- function(u, theta) {
+    nd <- nrow(theta)
+    block <- max(1L, floor(5e6 / (k * nd)))
+    starts <- seq.int(1L, u$n, by = block)
+    noise_sd <- sqrt(u$sigma2)
+    blocks <- lapply(starts, function(first) {
+      rows <- u$rows[seq.int(first, min(first + block - 1L, u$n))]
+      nr <- length(rows)
+      ev <- if (length(starts) == 1L) u$eval
+            else pigment_evaluator(S[rows, , drop = FALSE], weights, method, chunk_size)
+      obs_w <- t(sweep(S[rows, , drop = FALSE], 2L, weights, "*"))
+      X <- matrix(NA_real_, nr * k, nd)
+      X0 <- if (abundance_noise) X else NULL
+      G <- if (length(groups_idx)) matrix(NA_real_, nr * length(groups_idx), nd) else NULL
+      for (d in seq_len(nd)) {
+        F <- build(theta[d, ])
+        C <- ev(F, collect = TRUE)$C
+        if (abundance_noise) {
+          X0[, d] <- as.vector(transform(C, rows))
+          # Parametric bootstrap of each sample given this ratio matrix:
+          # refit the abundances to the fitted pigments plus residual noise.
+          design <- t(sweep(F, 2L, weights, "*"))
+          y <- design %*% t(C) + noise_sd * matrix(stats::rnorm(length(obs_w)), nrow(obs_w))
+          C <- t(pigment_coefficients(design, crossprod(design), y))
+        }
+        Ct <- transform(C, rows)
+        X[, d] <- as.vector(Ct)
+        if (!is.null(G))
+          G[, d] <- vapply(groups_idx, function(g) rowSums(Ct[, g, drop = FALSE]), numeric(nr))
+      }
+      list(rows = rows, main = row_summary(X, probs),
+           ratio_only = if (abundance_noise) row_summary(X0, probs),
+           groups = if (!is.null(G)) row_summary(G, probs),
+           cor = draw_correlation(X, nr, k))
+    })
+    fq <- if (ncol(theta)) row_summary(t(exp(theta)), probs) else NULL
+    list(blocks = blocks, F_lower = fq$q[, 1], F_upper = fq$q[, 3], F_sd = fq$sd)
+  }
+  # Gather the per-cluster summaries into matrices in the original row order.
+  assemble_draws <- function(per) {
+    empty <- function(cols) {
+      x <- lapply(1:5, function(i) matrix(NA_real_, nrow(S), length(cols),
+                                          dimnames = list(rownames(S), cols)))
+      stats::setNames(x, c("lower", "median", "upper", "mean", "sd"))
+    }
+    fill <- function(target, sm, rows, ncol) {
+      shape <- function(v) matrix(v, length(rows), ncol)
+      target$lower[rows, ] <- shape(sm$q[, 1])
+      target$median[rows, ] <- shape(sm$q[, 2])
+      target$upper[rows, ] <- shape(sm$q[, 3])
+      target$mean[rows, ] <- shape(sm$mean)
+      target$sd[rows, ] <- shape(sm$sd)
+      target
+    }
+    out <- empty(rownames(Fmat))
+    ratio_only <- if (abundance_noise) empty(rownames(Fmat))
+    grp <- if (length(groups_idx)) empty(names(groups_idx))
+    cors <- array(NA_real_, c(nrow(S), k, k))
+    for (p in per) for (bl in p$blocks) {
+      out <- fill(out, bl$main, bl$rows, k)
+      if (abundance_noise) ratio_only <- fill(ratio_only, bl$ratio_only, bl$rows, k)
+      if (!is.null(grp)) grp <- fill(grp, bl$groups, bl$rows, length(groups_idx))
+      cors[bl$rows, , ] <- bl$cor
+    }
+    correlation <- apply(cors, c(2L, 3L), stats::median, na.rm = TRUE)
+    dimnames(correlation) <- list(rownames(Fmat), rownames(Fmat))
+    c(out, list(correlation = correlation, groups = grp, ratio_only = ratio_only))
+  }
+
   if (m == 0L) {
-    units <- lapply(units, function(u) c(u, list(theta = numeric(0), sigma2 = NA_real_)))
-    return(prior_result(units, build, S, Fmat, weights, lower, upper, free, mid, s0,
-                        list(delta = numeric(0), logtau = 0), NA_real_, NULL, method,
-                        labels))
+    # Every ratio is fixed: the abundances are still uncertain through the
+    # residual noise of each sample.
+    dof_free <- max(1, ncol(S) - k)
+    units <- lapply(seq_along(units), function(i) {
+      u <- units[[i]]
+      fit <- u$eval(build(numeric(0)))
+      s2 <- if (is.null(sigma2)) max(2 * fit$loss / (u$n * dof_free), .Machine$double.eps)
+            else rep_len(sigma2, length(units))[i]
+      c(u, list(theta = numeric(0), sigma2 = s2))
+    })
+    result <- prior_result(units, build, S, Fmat, weights, lower, upper, free, mid, s0,
+                           list(delta = numeric(0), logtau = 0), NA_real_, NULL, method,
+                           labels, level)
+    if (uncertainty) {
+      seeds <- sample.int(.Machine$integer.max, length(units))
+      per <- plapply(seq_along(units), function(i) {
+        set.seed(seeds[i])
+        summarise_draws(units[[i]], matrix(0, ndraws, 0))
+      })
+      result$uncertainty <- c(assemble_draws(per), list(level = level, method = "fixed ratios",
+                                                        ndraws = ndraws))
+    }
+    return(result)
   }
 
   # Profiled objective in log-ratio space, for a prior (mu, s) or none.
@@ -224,16 +349,62 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
                       upper = hi, control = list(maxit = maxit, factr = 1e5))
     list(theta = o$par, f = o$value, converged = o$convergence == 0L)
   }
-  # Hessian of the profiled data loss, by differencing the exact gradient.
-  data_hessian <- function(u, theta) {
+  # Hessian of the profiled data loss, by differencing the exact gradient:
+  # forward differences while annealing, central differences (one-sided only
+  # at a bound) for the final precision.
+  data_hessian <- function(u, theta, central = FALSE) {
     h <- 1e-4
-    g0 <- objective(u, theta, NULL, NULL, FALSE)$g
+    grad <- function(th) objective(u, th, NULL, NULL, FALSE)$g
+    g0 <- grad(theta)
     H <- vapply(seq_len(m), function(j) {
       e <- numeric(m)
-      e[j] <- if (theta[j] + h <= hi[j]) h else -h
-      (objective(u, theta + e, NULL, NULL, FALSE)$g - g0) / e[j]
+      e[j] <- h
+      up <- theta[j] + h <= hi[j]
+      down <- theta[j] - h >= lo[j]
+      if (central && up && down) (grad(theta + e) - grad(theta - e)) / (2 * h)
+      else if (up) (grad(theta + e) - g0) / h
+      else (g0 - grad(theta - e)) / h
     }, numeric(m))
     (H + t(H)) / 2
+  }
+  # Projected Gauss-Newton curvature: with each sample's active classes held
+  # fixed, sum over samples of J' (I - P) J, where J is the derivative of the
+  # weighted fitted pigments with respect to the log ratios and P projects onto
+  # the active classes' weighted pigment profiles. Samples sharing an active
+  # set are summed together.
+  k_free <- (free - 1L) %% k + 1L
+  p_free <- (free - 1L) %/% k + 1L
+  gn_hessian <- function(u, theta) {
+    F <- build(theta)
+    C <- u$eval(F, collect = TRUE)$C
+    design <- t(sweep(F, 2L, weights, "*"))
+    a <- weights[p_free] * exp(theta)
+    M1 <- outer(a, a) * outer(p_free, p_free, "==")
+    active <- C > 1e-12 * max(C, 1e-300)
+    pattern <- apply(active, 1L, function(x) paste(which(x), collapse = ","))
+    H <- matrix(0, m, m)
+    for (pat in unique(pattern)) {
+      r <- which(pattern == pat)
+      A <- which(active[r[1], ])
+      CC <- crossprod(C[r, k_free, drop = FALSE])
+      T2 <- 0
+      if (length(A)) {
+        DA <- design[, A, drop = FALSE]
+        B <- t(DA[p_free, , drop = FALSE] * a)
+        T2 <- crossprod(B, solve(crossprod(DA), B))
+      }
+      H <- H + (M1 - T2) * CC
+    }
+    (H + t(H)) / 2
+  }
+  # Data curvature with negative eigenvalues set to zero, so that the prior
+  # alone sets the precision along flat or bound-pressed directions.
+  curvature_at <- function(u, theta, central = FALSE) {
+    H <- if (curvature == "gauss_newton") gn_hessian(u, theta) else data_hessian(u, theta, central)
+    e <- eigen(H, symmetric = TRUE)
+    tol <- 1e-8 * max(abs(e$values), .Machine$double.xmin)
+    list(H = e$vectors %*% (pmax(e$values, 0) * t(e$vectors)), min = min(e$values),
+         clipped = sum(e$values < -tol))
   }
   log_det <- function(H) {
     v <- eigen(H, symmetric = TRUE, only.values = TRUE)$values
@@ -280,14 +451,21 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
 
       # Score a prior: Laplace log marginal likelihood summed over clusters, plus
       # a standard normal hyperprior on centre shifts and on log(width) / log(2).
-      score_prior <- function(hyper, units) {
+      score_prior <- function(hyper, units, fresh = FALSE) {
         mu <- mid + hyper$delta * s0
         s <- s0 * exp(hyper$logtau)
         total <- -sum(hyper$delta^2) / 2 - (hyper$logtau / log(2))^2 / 2
         units <- plapply(units, function(u) {
           fit <- optimise(u, u$theta, mu, s)
-          if (is.null(u$H) || max(abs(fit$theta - u$H_at)) > 0.1) {
-            u$H <- data_hessian(u, fit$theta)
+          # The finite-difference Hessian is reused while the ratios move
+          # little during annealing, and recomputed (central differences) for
+          # the final fit.
+          if (fresh || curvature == "gauss_newton" || is.null(u$H) ||
+              max(abs(fit$theta - u$H_at)) > 0.1) {
+            cv <- curvature_at(u, fit$theta, central = fresh)
+            u$H <- cv$H
+            u$H_min <- cv$min
+            u$H_clipped <- cv$clipped
             u$H_at <- fit$theta
           }
           post <- u$H / u$sigma2 + diag(1 / s^2, m)
@@ -437,7 +615,9 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
       u$H <- NULL
       u
     })
-    best$state <- score_prior_outer(best$hyper, full)
+    best$state <- score_prior_outer(best$hyper, full, fresh = TRUE)
+  } else {
+    best$state <- score_prior_outer(best$hyper, best$state$units, fresh = TRUE)
   }
   bounds_log$min_used <- exp(lo)
   bounds_log$max_used <- exp(hi)
@@ -451,8 +631,11 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
   mu <- mid + best$hyper$delta * s0
   s <- s0 * exp(best$hyper$logtau)
   result <- prior_result(best$state$units, build, S, Fmat, weights, lower, upper, free,
-                         mu, s, best$hyper, best$state$score, trace, method, labels)
+                         mu, s, best$hyper, best$state$score, trace, method, labels, level)
   result$bounds <- bounds_log
+  result$precision <- precision_table(best$state$units, s,
+                                      paste(bounds_log$class, bounds_log$pigment, sep = ":"),
+                                      curvature, labels)
 
   # Uncertainty over the prior itself: after annealing, a Metropolis chain at
   # temperature 1 samples the prior settings in proportion to their marginal
@@ -509,8 +692,6 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
   }
   if (uncertainty) {
     seeds <- sample.int(.Machine$integer.max, length(labels))
-    transform <- if (is.null(.transform)) function(C, rows) C else .transform
-    probs <- c((1 - level) / 2, 0.5, (1 + level) / 2)
     per <- plapply(seq_along(best$state$units), function(i) {
       u <- best$state$units[[i]]
       set.seed(seeds[i])
@@ -518,6 +699,15 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
       pick <- if (length(hyper_states) == 1L) rep(1L, ndraws)
               else sample.int(length(hyper_states), ndraws, replace = TRUE,
                               prob = if (length(hyper_weights) > 1L) hyper_weights else NULL)
+      # Final-quality curvature for each prior's fit, shared between fits whose
+      # ratios differ by less than 0.05 in log units.
+      cache <- list(list(theta = u$theta, H = u$H))
+      curvature_for <- function(th) {
+        for (cv in cache) if (max(abs(cv$theta - th)) < 0.05) return(cv$H)
+        H <- curvature_at(u, th, central = TRUE)$H
+        cache[[length(cache) + 1L]] <<- list(theta = th, H = H)
+        H
+      }
       parts <- lapply(sort(unique(pick)), function(j) {
         h <- hyper_states[[j]]
         uj <- h$units[[i]]
@@ -526,7 +716,8 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
           o <- objective(uj, th, h$mu, h$s, TRUE)
           list(lp = -o$f, grad = -o$g)
         }
-        d <- ratio_draws(uj$theta, uj$post, log_post, lo, hi, max(nj, 10L), uncertainty_method,
+        post <- curvature_for(uj$theta) / uj$sigma2 + diag(1 / h$s^2, m)
+        d <- ratio_draws(uj$theta, post, log_post, lo, hi, max(nj, 10L), uncertainty_method,
                          floor = min(1 / h$s^2))
         keep <- if (uncertainty_method == "psis") resample_index(d$weights)[seq_len(nj)]
                 else seq_len(nj)
@@ -534,64 +725,18 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
              reflected = isTRUE(d$reflected))
       })
       theta <- do.call(rbind, lapply(parts, `[[`, "theta"))
-      draws <- list(k = max(vapply(parts, `[[`, numeric(1), "k")),
-                    ess = sum(vapply(parts, `[[`, numeric(1), "ess")),
-                    reflected = any(vapply(parts, `[[`, logical(1), "reflected")))
-      # Abundances per draw, in blocks of samples to bound memory.
-      k <- nrow(Fmat)
-      block <- max(1L, floor(5e6 / (k * ndraws)))
-      starts <- seq.int(1L, u$n, by = block)
-      summary <- lapply(starts, function(first) {
-        rows_local <- seq.int(first, min(first + block - 1L, u$n))
-        rows <- u$rows[rows_local]
-        ev <- if (length(starts) == 1L) u$eval
-              else pigment_evaluator(S[rows, , drop = FALSE], weights, method, chunk_size)
-        noise_sd <- sqrt(u$sigma2)
-        obs_w <- t(sweep(S[rows, , drop = FALSE], 2L, weights, "*"))
-        X <- vapply(seq_len(ndraws), function(d) {
-          F <- build(theta[d, ])
-          C <- ev(F, collect = TRUE)$C
-          if (abundance_noise) {
-            # Parametric bootstrap of each sample given this ratio matrix:
-            # refit the abundances to the fitted pigments plus residual noise.
-            design <- t(sweep(F, 2L, weights, "*"))
-            y <- design %*% t(C) + noise_sd * matrix(stats::rnorm(length(obs_w)), nrow(obs_w))
-            C <- t(pigment_coefficients(design, crossprod(design), y))
-          }
-          as.vector(transform(C, rows))
-        }, numeric(length(rows) * k))
-        X <- matrix(X, ncol = ndraws)
-        row_summary(X, probs)
-      })
-      fq <- row_summary(t(exp(theta)), probs)
-      list(summary = summary, F_lower = fq$q[, 1], F_upper = fq$q[, 3], F_sd = fq$sd, k = draws$k,
-           ess = draws$ess, reflected = draws$reflected)
+      c(summarise_draws(u, theta),
+        list(k = max(vapply(parts, `[[`, numeric(1), "k")),
+             ess = sum(vapply(parts, `[[`, numeric(1), "ess")),
+             reflected = any(vapply(parts, `[[`, logical(1), "reflected"))))
     })
-    k <- nrow(Fmat)
-    out <- lapply(c("lower", "median", "upper", "mean", "sd"), function(x)
-      matrix(NA_real_, nrow(S), k, dimnames = list(rownames(S), rownames(Fmat))))
-    names(out) <- c("lower", "median", "upper", "mean", "sd")
+    out <- assemble_draws(per)
     for (i in seq_along(per)) {
       u <- best$state$units[[i]]
-      block <- max(1L, floor(5e6 / (k * ndraws)))
-      starts <- seq.int(1L, u$n, by = block)
-      for (b in seq_along(starts)) {
-        rows <- u$rows[seq.int(starts[b], min(starts[b] + block - 1L, u$n))]
-        sm <- per[[i]]$summary[[b]]
-        shape <- function(v) matrix(v, length(rows), k)
-        out$lower[rows, ] <- shape(sm$q[, 1])
-        out$median[rows, ] <- shape(sm$q[, 2])
-        out$upper[rows, ] <- shape(sm$q[, 3])
-        out$mean[rows, ] <- shape(sm$mean)
-        out$sd[rows, ] <- shape(sm$sd)
-      }
-      interval <- list(lower = lower, upper = upper)
       F <- build(u$theta)
-      interval$lower <- F
-      interval$upper <- F
+      interval <- list(lower = F, upper = F, sd = 0 * F)
       interval$lower[free] <- per[[i]]$F_lower
       interval$upper[free] <- per[[i]]$F_upper
-      interval$sd <- 0 * F
       interval$sd[free] <- per[[i]]$F_sd
       dimnames(interval$lower) <- dimnames(interval$upper) <- dimnames(interval$sd) <- dimnames(Fmat)
       if (length(per) == 1L) result[["F interval"]] <- interval
@@ -605,7 +750,7 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
       warning("PSIS diagnostic k > 0.7 for some clusters; the importance weights are ",
               "unreliable there. Use uncertainty_method = \"laplace\".")
     result$uncertainty <- c(out, list(
-      level = level, method = uncertainty_method, ndraws = ndraws,
+      level = level, method = uncertainty_method, curvature = curvature, ndraws = ndraws,
       k = stats::setNames(diag_k, as.character(labels)),
       ess = stats::setNames(vapply(per, `[[`, numeric(1), "ess"), as.character(labels))))
   }
@@ -693,7 +838,8 @@ pigment_evaluator <- function(S, weights, method, chunk_size) {
 }
 
 prior_result <- function(units, build, S, Fmat, weights, lower, upper, free, mu, s,
-                         hyper, score, trace, method, labels) {
+                         hyper, score, trace, method, labels, level = 0.6827) {
+  z <- stats::qnorm((1 + level) / 2)
   C <- matrix(0, nrow(S), nrow(Fmat), dimnames = list(rownames(S), rownames(Fmat)))
   error <- S
   per <- lapply(units, function(u) {
@@ -704,8 +850,8 @@ prior_result <- function(units, build, S, Fmat, weights, lower, upper, free, mu,
     lo <- hi <- F
     if (!is.null(u$post)) {
       sd <- sqrt(pmax(diag(solve(u$post)), 0))
-      lo[free] <- exp(u$theta - 1.96 * sd)
-      hi[free] <- exp(u$theta + 1.96 * sd)
+      lo[free] <- exp(u$theta - z * sd)
+      hi[free] <- exp(u$theta + z * sd)
     }
     dimnames(F) <- dimnames(lo) <- dimnames(hi) <- dimnames(Fmat)
     list(F = F, interval = list(lower = pmax(lo, lower), upper = pmin(hi, upper)))
@@ -723,4 +869,70 @@ prior_result <- function(units, build, S, Fmat, weights, lower, upper, free, mu,
        sigma2 = stats::setNames(vapply(units, `[[`, numeric(1), "sigma2"),
                                 as.character(labels)),
        score = score, trace = trace, weights = weights, method = method)
+}
+
+# Index of the classes in each of class_groups (a named list of class names).
+class_group_index <- function(class_groups, classes) {
+  if (is.null(class_groups) || !length(class_groups)) return(list())
+  if (!is.list(class_groups) || is.null(names(class_groups)) || any(names(class_groups) == "") ||
+      anyDuplicated(names(class_groups)))
+    stop("class_groups must be a named list of class names, e.g. ",
+         "list(Combined = c(\"Diatoms-2\", \"Haptophytes\")).")
+  idx <- lapply(names(class_groups), function(g) {
+    want <- as.character(class_groups[[g]])
+    found <- match(want, classes)
+    if (anyNA(found))
+      warning("class_groups$", g, ": not in the fitted classes and ignored: ",
+              paste(want[is.na(found)], collapse = ", "))
+    found[!is.na(found)]
+  })
+  names(idx) <- names(class_groups)
+  empty <- lengths(idx) == 0L
+  if (any(empty)) warning("Dropping empty class_groups: ", paste(names(idx)[empty], collapse = ", "))
+  idx[!empty]
+}
+
+# Correlation between classes across draws, for each sample. X has one row per
+# (sample, class), samples varying fastest, and one column per draw.
+draw_correlation <- function(X, nr, k) {
+  Xc <- X - rowMeans(X)
+  norm <- sqrt(rowSums(Xc^2))
+  out <- array(NA_real_, c(nr, k, k))
+  for (a in seq_len(k)) {
+    ia <- (a - 1L) * nr + seq_len(nr)
+    out[, a, a] <- ifelse(norm[ia] > 0, 1, NA_real_)
+    if (a == k) break
+    for (b in (a + 1L):k) {
+      ib <- (b - 1L) * nr + seq_len(nr)
+      denom <- norm[ia] * norm[ib]
+      r <- ifelse(denom > 0, rowSums(Xc[ia, , drop = FALSE] * Xc[ib, , drop = FALSE]) / denom,
+                  NA_real_)
+      out[, a, b] <- out[, b, a] <- r
+    }
+  }
+  out
+}
+
+# Diagnostics of each cluster's posterior precision.
+precision_table <- function(units, s, ratio_names, curvature, labels) {
+  rows <- lapply(units, function(u) {
+    post <- u$post
+    e <- eigen(post, symmetric = TRUE)
+    v <- e$vectors[, length(e$values)]
+    lambda <- e$values[length(e$values)]
+    data_part <- drop(crossprod(v, u$H %*% v)) / u$sigma2
+    load <- order(-abs(v))
+    load <- load[abs(v[load]) >= 0.3]
+    data.frame(curvature = curvature,
+               min_data_eigenvalue = if (is.null(u$H_min)) NA_real_ else u$H_min / u$sigma2,
+               clipped = if (is.null(u$H_clipped)) NA_integer_ else as.integer(u$H_clipped),
+               condition = max(e$values) / lambda,
+               weakest_sd = 1 / sqrt(lambda),
+               weakest_data_share = data_part / lambda,
+               weakest_ratios = paste(ratio_names[load], collapse = ", "),
+               stringsAsFactors = FALSE)
+  })
+  out <- do.call(rbind, rows)
+  rownames(out) <- as.character(labels)
+  out
 }

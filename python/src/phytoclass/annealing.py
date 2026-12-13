@@ -5,7 +5,8 @@ import numpy as np
 import pandas as pd
 
 from .checks import DV_NAMES, load_Fm, load_Fp, matrix_checks, numeric_columns
-from .fit import fit_pigments_prior
+from .fit import _class_group_index, fit_pigments_prior
+from .identifiability import _identifiability_warning, trade_limits
 
 PALETTE_11 = ["#999999", "#E69F00", "#56B4E9", "#009E73", "#F0E442", "#0072B2",
               "#D55E00", "#CC79A7", "#009E73", "#001E73", "#013E73"]
@@ -20,7 +21,9 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                             weight_prior_n=5, method="varpro", uncertainty=False, ndraws=1000,
                             level=0.6827, uncertainty_method="laplace", abundance_noise=True,
                             hyper_draws=200, widen_bounds=True, max_widen=2, widen_factor=2.0, widen_threshold=2.0, anneal_subsample=300,
-                            verbose=True, seed=1, total_includes_dv=True, plot=True):
+                            verbose=True, seed=1, total_includes_dv=True, plot=True,
+                            curvature="gauss_newton", class_groups=None,
+                            identifiability_threshold=10.0):
     """Drop-in alternative to phytoclass simulated_annealing().
 
     Port of the R function ``simulated_annealing_new()``. Samples are normalised
@@ -48,6 +51,14 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
     ``Class abundances upper``, ``Class abundances sd`` and ``uncertainty``.
     By default (``level=0.6827``) lower and upper span one standard deviation
     either side; use ``level=0.95`` for 95% intervals.
+
+    Also returned: ``precision`` (posterior precision diagnostics) and
+    ``identifiability`` (the ``pairs`` table of ``trade_limits()``), with a
+    warning when a pair of classes can trade a median of at least
+    ``identifiability_threshold`` percent of Tchla without changing the fit.
+    ``class_groups`` (a dict of class names) adds ``Group abundances`` and,
+    with ``uncertainty=True``, their lower, upper and sd computed within each
+    draw.
     """
     if weighting not in ("bounded", "estimate"):
         raise ValueError("weighting must be 'bounded' or 'estimate'.")
@@ -69,8 +80,8 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                              abundance_noise=abundance_noise, hyper_draws=hyper_draws,
                              widen_bounds=widen_bounds, max_widen=max_widen,
                              widen_factor=widen_factor, widen_threshold=widen_threshold,
-                             anneal_subsample=anneal_subsample,
-                             _transform=rescale)
+                             anneal_subsample=anneal_subsample, curvature=curvature,
+                             class_groups=class_groups, _transform=rescale)
     S_norm, clusters = prep["S_norm"], prep["clusters"]
     F_per = fit["F matrix"] if isinstance(fit["F matrix"], dict) else {None: fit["F matrix"]}
     labels = list(dict.fromkeys(clusters.tolist()))
@@ -99,7 +110,15 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
         "trace": fit["trace"],
         "weights": pd.Series(weights, index=prep["S"].columns),
         "bounds": fit["bounds"],
+        "precision": fit["precision"],
     }
+    if len(labels) > 1:
+        out["clusters"] = clusters
+    groups_idx = _class_group_index(class_groups, list(abundances.columns))
+    if groups_idx:
+        out["Group abundances"] = pd.DataFrame(
+            {g: abundances.iloc[:, idx].sum(axis=1) for g, idx in groups_idx.items()},
+            index=abundances.index)
     if fit["trace"] is not None:
         path = fit["trace"].attrs.get("ratios")
         if path is not None:
@@ -117,7 +136,12 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
         out["Class abundances lower"] = unc["lower"].set_axis(prep["S"].index)
         out["Class abundances upper"] = unc["upper"].set_axis(prep["S"].index)
         out["Class abundances sd"] = unc["sd"].set_axis(prep["S"].index)
+        if unc.get("groups") is not None:
+            for key in ("lower", "upper", "sd"):
+                out[f"Group abundances {key}"] = unc["groups"][key].set_axis(prep["S"].index)
         out["uncertainty"] = unc
+    out["identifiability"] = trade_limits(out)["pairs"]
+    _identifiability_warning(out["identifiability"], identifiability_threshold)
     return out
 
 

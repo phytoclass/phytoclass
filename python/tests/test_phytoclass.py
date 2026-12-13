@@ -1,4 +1,5 @@
 import os
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -166,7 +167,7 @@ def test_compare_models_sm_matches_r():
                                           "no_Syn": [c for c in Fm.index if c != "Syn"]},
                            anneal=False)
     assert cm["model"][0] == "full"
-    assert abs(cm.loc[cm["model"] == "no_Syn", "delta"].iloc[0] + 8.422) < 0.01
+    assert abs(cm.loc[cm["model"] == "no_Syn", "delta"].iloc[0] + 9.132) < 0.01
 
 
 # ---- 2.3.1.9009 features -------------------------------------------------
@@ -248,3 +249,74 @@ def test_sd_reporting_and_convergence_plot():
     assert set(r["F_mat_iter"].columns) == {"iter", "phyto", "pigment", "ratio"}
     assert r["F_mat_iter"]["iter"].max() == 10
     assert r["converge_plot"] is not None and r["prior_plot"] is not None
+
+
+# 3.0.0.9001: curvature, precision, class groups, correlation, ratio-only,
+# fixed-ratio uncertainty, analytic interval level, trade_limits.
+def _two_class():
+    rng = np.random.default_rng(11)
+    F = pd.DataFrame([[.35, 0, .2, 1], [0, .8, .1, 1]], index=["A", "B"],
+                     columns=["p", "q", "r", "Tchla"])
+    b = pd.DataFrame({"k": ["A", "A", "B", "B", "A", "B"], "p": ["p", "r", "q", "r", "Tchla", "Tchla"],
+                      "l": [.1, .05, .2, .02, 1, 1], "u": [.9, .6, 1.1, .4, 1, 1]})
+    C = rng.gamma(1, size=(40, 2))
+    S = pd.DataFrame(C @ F.to_numpy() * np.exp(rng.normal(0, .03, (40, 4))), columns=F.columns)
+    return S, F, b
+
+
+@pytest.mark.parametrize("cv", ["gauss_newton", "hessian"])
+def test_curvature_groups_correlation(cv):
+    S, F, b = _two_class()
+    r = pc.fit_pigments_prior(S, F, b, niter=10, uncertainty=True, ndraws=200, curvature=cv,
+                                      class_groups={"AB": ["A", "B"]})
+    p = r["precision"]
+    assert len(p) == 1 and p["curvature"].iloc[0] == cv and p["condition"].iloc[0] >= 1
+    u = r["uncertainty"]
+    corr = u["correlation"].to_numpy()
+    assert np.allclose(corr, corr.T) and np.allclose(np.diag(corr), 1)
+    assert u["groups"]["sd"].shape == (len(S), 1)
+    assert u["ratio_only"]["sd"].shape == u["sd"].shape
+    assert np.median(u["ratio_only"]["sd"]) <= np.median(u["sd"]) + 1e-12
+    assert np.all(u["groups"]["sd"].to_numpy()[:, 0] <= u["sd"].to_numpy().sum(axis=1) + 1e-12)
+    if cv == "gauss_newton":
+        assert p["clipped"].iloc[0] == 0
+
+
+def test_interval_level_and_fixed_ratios():
+    S, F, b = _two_class()
+    i68 = pc.fit_pigments_prior(S, F, b, anneal=False)
+    i95 = pc.fit_pigments_prior(S, F, b, anneal=False, level=0.95)
+    w = lambda r: np.log(r["F interval"]["upper"].loc["A", "p"] / r["F interval"]["lower"].loc["A", "p"])
+    assert abs(w(i95) / w(i68) - 1.959964 / 0.999971) < 0.02
+    bfix = b.copy()
+    bfix["l"] = bfix["u"] = [.35, .2, .8, .1, 1, 1]
+    fx = pc.fit_pigments_prior(S, F, bfix, uncertainty=True, ndraws=100)
+    assert fx["uncertainty"]["method"] == "fixed ratios"
+    assert np.median(fx["uncertainty"]["sd"].to_numpy()) > 0
+
+
+def test_trade_limits_preserves_fit():
+    with pytest.warns(UserWarning, match="cannot be separated"):
+        r = pc.simulated_annealing(pc.load_Sp(), verbose=False, plot=False, niter=20,
+                                           class_groups={"DH": ["Diatoms-2", "Haptophytes"]})
+    tl = pc.trade_limits(r)
+    assert len(tl["pairs"]) and tl["pairs"].equals(r["identifiability"])
+    C = r["Class abundances"]
+    assert np.allclose(r["Group abundances"]["DH"], C["Diatoms-2"] + C["Haptophytes"])
+    top = tl["pairs"].iloc[0]
+    F = r["F matrix"].copy()
+    Cm = C.copy()
+    a = top["max_share"] * (1 - 1e-9)
+    C2, F2 = Cm.copy(), F.copy()
+    C2[top["receiver"]] = Cm[top["receiver"]] + a * Cm[top["donor"]]
+    C2[top["donor"]] = (1 - a) * Cm[top["donor"]]
+    F2.loc[top["donor"]] = (F.loc[top["donor"]] - a * F.loc[top["receiver"]]) / (1 - a)
+    base = Cm.to_numpy() @ F.to_numpy()
+    assert np.max(np.abs(C2.to_numpy() @ F2.to_numpy() - base)) < 1e-9 * base.max()
+    bb = r["bounds"]
+    vals = np.array([F2.loc[c, p] for c, p in zip(bb["class"], bb["pigment"])])
+    assert np.all(vals >= bb["min_used"] * (1 - 1e-6)) and np.all(vals <= bb["max_used"] * (1 + 1e-6))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        pc.simulated_annealing(pc.load_Sp(), verbose=False, plot=False, niter=5,
+                                       identifiability_threshold=np.inf)

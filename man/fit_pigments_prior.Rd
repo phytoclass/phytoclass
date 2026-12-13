@@ -38,6 +38,8 @@ fit_pigments_prior(
   anneal_subsample = 300L,
   cores = 1L,
   sigma2 = NULL,
+  curvature = c("gauss_newton", "hessian"),
+  class_groups = NULL,
   .transform = NULL
 )
 }
@@ -168,6 +170,26 @@ and bounds. Inf uses every sample throughout (slower for large data).}
 place of the estimate from the unpenalised fit. Used by
 \code{compare_models()} so that models share one noise level.}
 
+\item{curvature}{How the curvature of the data fit is computed for the
+Laplace approximation (marginal likelihood and intervals).
+\code{"gauss_newton"} (default): the projected Gauss-Newton
+approximation, which holds each sample's active classes fixed and drops
+second-order residual terms; positive semi-definite by construction and
+one evaluation per curvature. \code{"hessian"}: the Hessian of the
+profiled loss, by central differences of its exact gradient. In synthetic
+tests both gave the same accuracy and interval coverage as version
+3.0.0.9000. Either way the data curvature is recomputed at the final
+ratios and negative eigenvalues (a ratio pressed on its bound, or a flat
+direction) are set to zero, so the prior alone sets the precision along
+them. Diagnostics are returned as \code{precision}.}
+
+\item{class_groups}{Optional named list of class names, e.g.
+\code{list(Combined = c("Diatoms-2", "Haptophytes"))}. With
+\code{uncertainty = TRUE}, the summed abundance of each group is computed
+within every draw, so its interval reflects the negative correlation
+between classes that the pigments cannot separate (the interval of a sum
+is usually much narrower than the sum of the intervals).}
+
 \item{.transform}{Internal: function(C, rows) applied to each draw's
 abundances before the intervals are summarised. Used by
 \code{simulated_annealing()} to scale abundances to Tchla; leave NULL.}
@@ -183,8 +205,16 @@ likelihood of the selected prior, up to a constant), \code{trace},
 \code{weights}, \code{method} and, with \code{uncertainty = TRUE},
 \code{uncertainty}: lower, median and upper bounds, mean and sd of every
 class abundance, with the PSIS diagnostic \code{k} and effective sample size
-per cluster for \code{"psis"}. \code{F interval} then comes
-from the same draws.
+per cluster for \code{"psis"}, \code{correlation} (median over samples
+of the correlation between class abundances across draws), \code{groups}
+(summaries for \code{class_groups}) and \code{ratio_only} (summaries
+without the abundance noise, from the same draws). \code{F interval} then
+comes from the same draws. \code{precision} gives, per cluster, the
+smallest eigenvalue of the data curvature before clipping, how many
+eigenvalues were clipped, the condition number of the posterior precision,
+and the weakest posterior direction: the share of its precision that comes
+from the data (near 0 means the prior alone sets it) and the ratios that
+load on it.
 }
 \description{
 Fits class abundances and pigment ratio matrices by variable projection,
