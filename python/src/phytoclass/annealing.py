@@ -23,7 +23,8 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                             hyper_draws=200, widen_bounds=True, max_widen=2, widen_factor=2.0, widen_threshold=2.0, widen_sole_markers=False, anneal_subsample=300,
                             verbose=True, seed=1, total_includes_dv=True, plot=True,
                             curvature="gauss_newton", class_groups=None,
-                            identifiability_threshold=10.0, correlation=True, prior_sd=None):
+                            identifiability_threshold=10.0, correlation=True, prior_sd=None,
+                            test_absent=True, absent_threshold=0.02, absent_evidence=10.0):
     """Drop-in alternative to phytoclass simulated_annealing().
 
     Port of the R function ``simulated_annealing_new()``. Samples are normalised
@@ -60,6 +61,14 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
     ``class_groups`` (a dict of class names) adds ``Group abundances`` and,
     with ``uncertainty=True``, their lower, upper and sd computed within each
     draw.
+
+    ``test_absent=True`` (default) tests classes averaging under
+    ``absent_threshold`` of Tchla in a quick fit, smallest first, and removes a
+    class when the model without it has at least ``absent_evidence`` more log
+    evidence (as in ``compare_models()``). Removed classes are zero columns in
+    the abundances, are named in a message, and the tests are returned as
+    ``absent_test``. A class carrying DV chl a is never tested.
+    ``test_absent=False`` keeps every class.
     """
     if weighting not in ("bounded", "estimate"):
         raise ValueError("weighting must be 'bounded' or 'estimate'.")
@@ -71,6 +80,38 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
     else:
         weights = estimate_weights(prep, user_defined_min_max, prior_centre, method,
                                    weight_upper_bound, weight_prior_n, seed, total_includes_dv)
+    absent = None
+    all_classes = list(prep["Fmat"].index)
+    if test_absent and len(all_classes) > 1:
+        from .compare import screen_absent_groups
+        dv_cols = [c for c in prep["Fmat"].columns if c.lower() in DV_NAMES]
+        protect = list(prep["Fmat"].index[prep["Fmat"][dv_cols[0]] > 0]) if dv_cols else []
+        keep, absent = screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, method,
+                                            seed, total_includes_dv, absent_threshold, absent_evidence,
+                                            protect)
+        removed = list(absent.loc[absent["removed"], "class"])
+        if removed:
+            prep = dict(prep, Fmat=prep["Fmat"].loc[keep])
+            if prior_centre is not None and hasattr(prior_centre, "index"):
+                prior_centre = pd.DataFrame(prior_centre).loc[keep]
+            if prior_sd is not None and hasattr(prior_sd, "index"):
+                prior_sd = pd.DataFrame(prior_sd).loc[keep]
+            if class_groups:
+                class_groups = {g: [c for c in ([m] if isinstance(m, str) else m) if c not in removed]
+                                for g, m in class_groups.items()}
+                class_groups = {g: m for g, m in class_groups.items() if m} or None
+            gone = absent[absent["removed"]]
+            text = ", ".join(f"{c} ({sh:.1f}% of Tchla, log evidence {d:+.1f})"
+                             for c, sh, d in zip(gone["class"], gone["mean_share"], gone["delta_log_evidence"]))
+            print("Removed group(s) the pigments do not support (too small to detect, or absent): "
+                  + text + ". Set test_absent=False to keep every group.")
+
+    def pad(df):
+        df = pd.DataFrame(df).copy()
+        for c in all_classes:
+            if c not in df.columns:
+                df[c] = 0.0
+        return df[[c for c in all_classes if c in df.columns] + [c for c in df.columns if c not in all_classes]]
     rescale = _rescaler(prep, total_includes_dv)
     fit = fit_pigments_prior(prep["S_norm"], prep["Fmat"], user_defined_min_max,
                              clusters=prep["clusters"], prior_centre=prior_centre,
@@ -95,7 +136,7 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
     if verbose:
         print("\nCondition number = " + ", ".join(str(round(v)) for v in condition.values()))
     C = rescale(fit["Class abundances"].to_numpy(), np.arange(len(S_norm)))
-    abundances = pd.DataFrame(C, index=prep["S"].index, columns=fit["Class abundances"].columns)
+    abundances = pad(pd.DataFrame(C, index=prep["S"].index, columns=fit["Class abundances"].columns))
     error = fit["Error"]
     out = {
         "F matrix": fit["F matrix"],
@@ -115,6 +156,8 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
         "bounds": fit["bounds"],
         "precision": fit["precision"],
     }
+    if absent is not None:
+        out["absent_test"] = absent
     if len(labels) > 1:
         out["clusters"] = clusters
     with warnings.catch_warnings():
@@ -138,9 +181,9 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
             out["prior_plot"] = prior_trace_figure(fit["trace"])
     if uncertainty:
         unc = fit["uncertainty"]
-        out["Class abundances lower"] = unc["lower"].set_axis(prep["S"].index)
-        out["Class abundances upper"] = unc["upper"].set_axis(prep["S"].index)
-        out["Class abundances sd"] = unc["sd"].set_axis(prep["S"].index)
+        out["Class abundances lower"] = pad(unc["lower"].set_axis(prep["S"].index))
+        out["Class abundances upper"] = pad(unc["upper"].set_axis(prep["S"].index))
+        out["Class abundances sd"] = pad(unc["sd"].set_axis(prep["S"].index))
         if unc.get("groups") is not None:
             for key in ("lower", "upper", "sd"):
                 out[f"Group abundances {key}"] = unc["groups"][key].set_axis(prep["S"].index)

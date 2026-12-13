@@ -66,6 +66,19 @@
 #'   between two classes with an identical fit (see \code{trade_limits()})
 #'   spans a median of at least this many percent of Tchla, in any cluster.
 #'   Inf turns the warning off.
+#' @param test_absent Test whether small classes are present at all (default
+#'   TRUE). Classes whose mean share of Tchla in a quick fit is below
+#'   \code{absent_threshold} are tested one at a time, smallest first, with the
+#'   marginal-likelihood evidence of \code{compare_models()}; a class is removed
+#'   when the model without it has at least \code{absent_evidence} (default 10)
+#'   more log evidence. In simulations based on \code{Sp}, this removed absent
+#'   dinoflagellates every time and never removed dinoflagellates at 1\% of
+#'   Tchla; a class at about 1\% whose marker it shares with others (Syn with
+#'   Zea, cryptophytes) can be removed, as the pigments cannot resolve it. Removed classes appear as columns of zeros in the abundances
+#'   (not in \code{F matrix}), a message names them, and the tests are
+#'   returned as \code{absent_test}. A class carrying DV chl a is never tested.
+#'   FALSE keeps every class.
+#' @param absent_threshold,absent_evidence Controls for \code{test_absent}.
 #' @param seed Seed for reproducible results. An integer preserves the caller's
 #'   RNG state.
 #' @return A list with the elements of \code{simulated_annealing_old()}:
@@ -110,7 +123,9 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
                                     step = NULL, check_converge = NULL, alt_pro_name = NULL,
                                     curvature = c("gauss_newton", "hessian"),
                                     class_groups = NULL, identifiability_threshold = 10,
-                                    correlation = TRUE, prior_sd = NULL) {
+                                    correlation = TRUE, prior_sd = NULL,
+                                    test_absent = TRUE, absent_threshold = 0.02,
+                                    absent_evidence = 10) {
   method <- match.arg(method)
   if (!is.null(alt_pro_name)) {
     alt <- tolower(colnames(S)) %in% tolower(alt_pro_name)
@@ -127,6 +142,36 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
   } else {
     estimate_weights(prep, user_defined_min_max, prior_centre, method, weight.upper.bound,
                      weight_prior_n, seed, total_includes_dv, cores)
+  }
+  # Remove small classes that the data do not support (see compare_models()).
+  absent <- NULL
+  all_classes <- rownames(prep$Fmat)
+  if (isTRUE(test_absent) && nrow(prep$Fmat) > 1L) {
+    dv_names <- c("dvchl", "dvchla", "dv_chla")
+    dv_pig <- which(tolower(colnames(prep$Fmat)) %in% dv_names)
+    protect <- if (length(dv_pig)) rownames(prep$Fmat)[prep$Fmat[, dv_pig] > 0] else character(0)
+    sel <- screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, method, seed,
+                                total_includes_dv, cores, absent_threshold, absent_evidence,
+                                protect = protect)
+    absent <- sel$table
+    removed <- absent$class[absent$removed]
+    if (length(removed)) {
+      prep$Fmat <- prep$Fmat[sel$keep, , drop = FALSE]
+      if (!is.null(prior_centre) && !is.null(rownames(prior_centre)))
+        prior_centre <- as.matrix(prior_centre)[sel$keep, , drop = FALSE]
+      if (!is.null(prior_sd) && !is.null(rownames(prior_sd)))
+        prior_sd <- as.matrix(prior_sd)[sel$keep, , drop = FALSE]
+      if (!is.null(class_groups)) {
+        class_groups <- lapply(class_groups, function(g) setdiff(as.character(g), removed))
+        class_groups <- class_groups[lengths(class_groups) > 0L]
+        if (!length(class_groups)) class_groups <- NULL
+      }
+      message("Removed group(s) the pigments do not support (too small to detect, or absent): ",
+              paste(sprintf("%s (%.1f%% of Tchla, log evidence %+.1f)", absent$class[absent$removed],
+                            absent$mean_share[absent$removed],
+                            absent$delta_log_evidence[absent$removed]), collapse = ", "),
+              ". Set test_absent = FALSE to keep every group.")
+    }
   }
   S_chl <- prep$S_chl
   # Class Chl a is scaled to measured chlorophyll. A class carrying DV chl a
@@ -173,8 +218,15 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
   names(condition) <- as.character(labels)
   if (verbose) message("\nCondition number = ", paste(round(condition), collapse = ", "), "\n")
 
-  abundances <- as.data.frame(rescale(fit[["Class abundances"]], seq_len(nrow(prep$S))))
-  rownames(abundances) <- rownames(prep$S)
+  # Removed classes are kept as columns of zeros, in the original order.
+  pad <- function(x) {
+    x <- as.data.frame(x)
+    for (g in setdiff(all_classes, names(x))) x[[g]] <- 0
+    x <- x[, c(intersect(all_classes, names(x)), setdiff(names(x), all_classes)), drop = FALSE]
+    rownames(x) <- rownames(prep$S)
+    x
+  }
+  abundances <- pad(rescale(fit[["Class abundances"]], seq_len(nrow(prep$S))))
   error <- fit$Error
   out <- list(
     "F matrix" = fit[["F matrix"]],
@@ -193,6 +245,7 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
     "bounds" = fit$bounds,
     "precision" = fit$precision
   )
+  if (!is.null(absent)) out$absent_test <- absent
   if (length(labels) > 1L) out$clusters <- prep$clusters
   groups_idx <- suppressWarnings(class_group_index(class_groups, colnames(abundances)))
   if (length(groups_idx)) {
@@ -219,9 +272,9 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
       rownames(x) <- rownames(prep$S)
       x
     }
-    out[["Class abundances lower"]] <- frame(fit$uncertainty$lower)
-    out[["Class abundances upper"]] <- frame(fit$uncertainty$upper)
-    out[["Class abundances sd"]] <- frame(fit$uncertainty$sd)
+    out[["Class abundances lower"]] <- pad(fit$uncertainty$lower)
+    out[["Class abundances upper"]] <- pad(fit$uncertainty$upper)
+    out[["Class abundances sd"]] <- pad(fit$uncertainty$sd)
     if (!is.null(fit$uncertainty$groups)) {
       out[["Group abundances lower"]] <- frame(fit$uncertainty$groups$lower)
       out[["Group abundances upper"]] <- frame(fit$uncertainty$groups$upper)

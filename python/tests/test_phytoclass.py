@@ -55,7 +55,7 @@ def test_prior_fit_clusters_and_intervals():
 
 def test_simulated_annealing_new_output():
     Sm = pc.load_Sm()
-    res = pc.simulated_annealing_new(Sm, verbose=False, anneal=False)
+    res = pc.simulated_annealing_new(Sm, verbose=False, anneal=False, test_absent=False)
     for key in ("F matrix", "RMSE", "condition number", "Class abundances", "Figure", "MAE",
                 "Error"):
         assert key in res
@@ -308,6 +308,7 @@ def test_trade_limits_preserves_fit():
     top = pairs.iloc[0]
     assert top["min_shift"] < 0 and top["donor_low"] < top["donor_now"] < top["donor_high"]
     F = r["F matrix"]
+    C = C[list(F.index)]
     base = C.to_numpy() @ F.to_numpy()
     bb = r["bounds"]
 
@@ -376,3 +377,17 @@ def test_sole_marker_not_widened():
     r1 = f1["bounds"][f1["bounds"]["class"] == "B"].iloc[0]
     assert r0["min_used"] == r0["min"] and r0["widened"] == 0
     assert r1["min_used"] < r1["min"] and r1["widened"] > 0
+
+
+
+def test_absent_groups_removed_and_switch_off():
+    Sp = pc.load_Sp()
+    r = pc.simulated_annealing(Sp, verbose=False, plot=False, niter=10, identifiability_threshold=np.inf)
+    t = r["absent_test"]
+    removed = set(t.loc[t["removed"], "class"])
+    assert "Syn" in removed and "Dinoflagellates-1" not in removed
+    assert (r["Class abundances"]["Syn"] == 0).all() and "Syn" not in r["F matrix"].index
+    off = pc.simulated_annealing(Sp, verbose=False, plot=False, niter=10, identifiability_threshold=np.inf,
+                                 test_absent=False)
+    assert "absent_test" not in off and "Syn" in off["F matrix"].index
+    assert list(off["Class abundances"].columns) == list(r["Class abundances"].columns)

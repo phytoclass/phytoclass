@@ -1,3 +1,23 @@
+# phytoclass 3.0.0.9005 (development)
+
+* `simulated_annealing()` now tests whether small groups are present at all
+  (`test_absent = TRUE`, the default). Groups averaging under 2% of Tchla in a
+  quick fit (`absent_threshold`) are tested one at a time, smallest first, with
+  the marginal-likelihood evidence of `compare_models()`. A group is removed
+  when the model without it has at least 10 more log evidence
+  (`absent_evidence`). Removed groups are columns of zeros in the abundances,
+  are named in a message, and the tests are returned as `absent_test`.
+  `test_absent = FALSE` keeps every group. Python: the same arguments.
+* On `Sm`, dinoflagellates (0.2% of Tchla) are removed. On `Sp`, Syn (0.5%)
+  and cryptophytes (1.0%) are removed, and dinoflagellates (2.0%, with
+  peridinin clearly present) are kept.
+* In `Sp`-based simulations, absent dinoflagellates were removed in 8 of 8
+  datasets and dinoflagellates at 1% of Tchla in 0 of 8. Absent Syn was
+  removed in 5 of 8 and Syn at 1% in 2 of 8; Zea is shared with other groups,
+  so Syn below about 1% cannot be resolved. The mean error over all groups
+  changed by less than 0.1 points of Tchla.
+* `trade_limits()` matches abundance columns to the ratio matrix by name.
+
 # phytoclass 3.0.0.9004 (development)
 
 * No change to the fitting code. Validation scripts, figures and results added

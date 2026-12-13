@@ -13,11 +13,12 @@ the R package build.
 | 4 | `Rscript figures_synthetic.R` | `figures/fig_syn*.png` | 1 min |
 | 5 | `Rscript real_data.R` then `Rscript figures_real.R` | `real.rds`, `out/*.csv`, `figures/fig_real*.png`, `figures/real_*` | 2 min |
 | 6 | `python compare_python_r.py` (after step 5) | R and Python outputs compared on `Sm` and `Sp` | 1 min |
+| 7 | `Rscript absent_test.R Syn` and `Rscript absent_test.R Dinoflagellates-1` | accuracy of `test_absent` (see `inst/SOLVERS.md`) | 20 min each |
 
 Simulated data use 5% relative noise on every pigment plus normal noise of
 sd 0.002 (concentration units) for the detection limit, truncated at zero.
 
-## Results (3.0.0.9003)
+## Results (3.0.0.9003; synthetic runs made before `test_absent` was added in 3.0.0.9005)
 
 Random datasets (24 of 30 samples, 8 groups, ratios drawn within `min_max`):
 

@@ -79,3 +79,50 @@ compare_models <- function(S, models, Fmat = NULL, user_defined_min_max = NULL,
   attr(out, "fits") <- fits
   out
 }
+
+# Remove classes the data do not support. Classes whose mean share of Tchla
+# in a quick fit is below `threshold` are tested one at a time, smallest
+# first: a class is removed when the model without it has at least
+# `min_evidence` more log evidence (the same evidence as compare_models()).
+# Returns the classes to keep and a table of the tests.
+screen_absent_groups <- function(prep, weights, user_defined_min_max, prior_centre, method,
+                                 seed, total_includes_dv, cores, threshold, min_evidence,
+                                 protect = character(0)) {
+  S <- prep$S_norm
+  p <- ncol(S)
+  n <- nrow(S)
+  fit_classes <- function(classes, sigma2 = NULL) {
+    centre <- if (is.null(prior_centre)) NULL else as.matrix(prior_centre)[classes, , drop = FALSE]
+    fit_pigments_prior(S, prep$Fmat[classes, , drop = FALSE], user_defined_min_max,
+                       clusters = prep$clusters, prior_centre = centre, do_matrix_checks = FALSE,
+                       method = method, weights = weights, anneal = FALSE, seed = seed,
+                       total_includes_dv = total_includes_dv, cores = cores, sigma2 = sigma2,
+                       widen_bounds = FALSE)
+  }
+  evidence <- function(f, k) f$score - 0.5 * n * k * log(p)
+  classes <- rownames(prep$Fmat)
+  full <- fit_classes(classes)
+  C <- as.matrix(full[["Class abundances"]])
+  share <- colMeans(C / pmax(rowSums(C), .Machine$double.eps))
+  candidates <- setdiff(names(share)[share < threshold], protect)
+  candidates <- candidates[order(share[candidates])]
+  table <- data.frame(class = candidates, mean_share = 100 * share[candidates],
+                      delta_log_evidence = NA_real_, removed = FALSE, stringsAsFactors = FALSE)
+  if (!length(candidates) || length(classes) < 2L) return(list(keep = classes, table = table))
+  sigma2 <- full$sigma2
+  current <- classes
+  current_ev <- evidence(fit_classes(current, sigma2), length(current))
+  for (i in seq_along(candidates)) {
+    trial <- setdiff(current, candidates[i])
+    if (!length(trial)) next
+    ev <- evidence(fit_classes(trial, sigma2), length(trial))
+    table$delta_log_evidence[i] <- ev - current_ev
+    if (ev - current_ev >= min_evidence) {
+      table$removed[i] <- TRUE
+      current <- trial
+      current_ev <- ev
+    }
+  }
+  rownames(table) <- NULL
+  list(keep = current, table = table)
+}

@@ -257,7 +257,7 @@ stopifnot(nrow(tl$pairs) > 0, all(tl$pairs$min_shift <= 0), all(tl$pairs$max_shi
 top <- tl$pairs[1, ]
 stopifnot(top$min_shift < 0, top$donor_low < top$donor_now, top$donor_high > top$donor_now)
 Ffit <- tl_res[["F matrix"]]
-Cfit <- as.matrix(tl_res[["Class abundances"]])
+Cfit <- as.matrix(tl_res[["Class abundances"]])[, rownames(Ffit)]
 bb <- tl_res$bounds
 idx <- cbind(match(bb$class, rownames(Ffit)), match(bb$pigment, colnames(Ffit)))
 shifted <- function(a) {
@@ -332,3 +332,16 @@ fq0 <- fit_pigments_prior(Sq, (Fq > 0) * 1, bq, niter = 10)
 fq1 <- fit_pigments_prior(Sq, (Fq > 0) * 1, bq, niter = 10, widen_sole_markers = TRUE)
 b0 <- fq0$bounds[fq0$bounds$class == "B", ]; b1 <- fq1$bounds[fq1$bounds$class == "B", ]
 stopifnot(b0$min_used == b0$min, b0$widened == 0L, b0$at_bound, b1$min_used < b1$min, b1$widened > 0L)
+
+# 3.0.0.9005: small classes the data do not support are removed by default
+# and kept with test_absent = FALSE; removed classes stay as zero columns.
+ab <- suppressMessages(suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 10)))
+rm_ab <- ab$absent_test$class[ab$absent_test$removed]
+stopifnot("Syn" %in% rm_ab, !("Dinoflagellates-1" %in% rm_ab), all(ab[["Class abundances"]]$Syn == 0),
+          !("Syn" %in% rownames(ab[["F matrix"]])),
+          all(abs(rowSums(ab[["Class abundances"]]) - Sp$Tchla) < 1e-8))
+ab0 <- suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 10, test_absent = FALSE))
+stopifnot(is.null(ab0$absent_test), "Syn" %in% rownames(ab0[["F matrix"]]),
+          identical(names(ab0[["Class abundances"]]), names(ab[["Class abundances"]])))
+msg <- tryCatch(suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 5)), message = function(m) conditionMessage(m))
+stopifnot(is.character(msg), grepl("test_absent = FALSE", msg))

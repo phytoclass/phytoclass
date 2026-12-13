@@ -47,7 +47,8 @@
 trade_limits <- function(result, tol = 1e-9) {
   Fs <- result[["F matrix"]]
   if (!is.list(Fs)) Fs <- list(Fs)
-  C <- as.matrix(result[["Class abundances"]])
+  classes <- rownames(as.matrix(if (is.list(Fs)) Fs[[1]] else Fs))
+  C <- as.matrix(result[["Class abundances"]])[, classes, drop = FALSE]
   clusters <- result$clusters
   if (is.null(clusters)) clusters <- rep(1L, nrow(C))
   labels <- unique(clusters)

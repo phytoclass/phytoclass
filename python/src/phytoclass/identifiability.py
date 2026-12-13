@@ -29,7 +29,8 @@ def trade_limits(result, tol=1e-9):
     """
     Fs = result["F matrix"]
     Fs = Fs if isinstance(Fs, dict) else {None: Fs}
-    C = result["Class abundances"].to_numpy(dtype=float)
+    first_F = next(iter(Fs.values()))
+    C = result["Class abundances"][list(first_F.index)].to_numpy(dtype=float)
     clusters = result.get("clusters")
     clusters = np.ones(len(C), dtype=int) if clusters is None else np.asarray(clusters)
     labels = list(dict.fromkeys(clusters.tolist()))

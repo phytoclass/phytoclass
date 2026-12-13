@@ -240,6 +240,32 @@ the detection limit, a higher `weight.upper.bound` can reduce the bias for
 nearly absent groups. The full validation (scripts, figures, results) is in
 `validation/` on the review branch.
 
+## Groups that are absent (`test_absent`, 3.0.0.9005)
+When a group is absent (Syn in the Southern Ocean, say) the fit still gives it
+a little chlorophyll a. Pushing its marker ratio up would do the same job only
+where the group is absent: the ratio is shared by all samples, so it would also
+shrink the group where it is present (Syn at 5% of Tchla came out at 0.8% with
+its Zea prior at the maximum). Instead, `simulated_annealing()` tests each group
+under 2% of Tchla with the evidence of `compare_models()` and removes it when
+the model without it has at least 10 more log evidence.
+
+Removal in 8 `Sp`-based datasets per case (5% relative plus detection-limit
+noise), and mean error over all groups (points of Tchla) with the test off and
+on (threshold 10):
+
+| True share | Dinoflagellates removed | Error off / on | Syn removed | Error off / on |
+| --- | --- | --- | --- | --- |
+| Absent | 8 of 8 | 1.85 / 1.87 | 5 of 8 | 1.86 / 1.87 |
+| 1% of Tchla | 0 of 8 | 1.80 / 1.87 | 2 of 8 | 1.82 / 1.89 |
+| 5% of Tchla | not tested (over 2%) | 1.58 / 1.62 | not tested | 1.67 / 1.71 |
+
+A threshold of 0 removed more (every absent Syn, but also dinoflagellates at 1%
+in 2 of 8), and cryptophytes at about 1% are removed in many datasets at either
+threshold. The test mainly gives exact zeros for absent groups; it neither
+gains nor costs accuracy overall. A group with its own marker (peridinin) is
+kept whenever the marker is clearly present; a group whose marker is shared
+(Zea) cannot be resolved below about 1% of Tchla and may be removed.
+
 ## Weights (`weighting`)
 `"bounded"` (default) uses inverse-mean weights with Tchla at `tchla_weight`
 (default 1, as in `simulated_annealing_old()`). `"estimate"` sets each pigment's weight to the inverse of its

@@ -65,3 +65,51 @@ def compare_models(S, models, Fmat=None, user_defined_min_max=None, do_matrix_ch
     out = out.sort_values("log_evidence", ascending=False).reset_index(drop=True)
     out.attrs["fits"] = fits
     return out
+
+
+def screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, method, seed,
+                         total_includes_dv, threshold, min_evidence, protect=()):
+    """Remove classes the data do not support (port of the R internal).
+
+    Classes whose mean share of Tchla in a quick fit is below ``threshold`` are
+    tested one at a time, smallest first; a class is removed when the model
+    without it has at least ``min_evidence`` more log evidence (as in
+    ``compare_models()``). Returns the classes to keep and a table of tests.
+    """
+    S = prep["S_norm"]
+    p, n = S.shape[1], len(S)
+
+    def fit_classes(classes, sigma2=None):
+        centre = None if prior_centre is None else pd.DataFrame(prior_centre).loc[classes]
+        return fit_pigments_prior(S, prep["Fmat"].loc[classes], user_defined_min_max,
+                                  clusters=prep["clusters"], prior_centre=centre,
+                                  do_matrix_checks=False, method=method, weights=weights,
+                                  anneal=False, seed=seed, total_includes_dv=total_includes_dv,
+                                  sigma2=sigma2, widen_bounds=False)
+
+    def evidence(f, k):
+        return f["score"] - 0.5 * n * k * np.log(p)
+
+    classes = list(prep["Fmat"].index)
+    full = fit_classes(classes)
+    C = full["Class abundances"].to_numpy(dtype=float)
+    share = pd.Series((C / np.maximum(C.sum(axis=1, keepdims=True), np.finfo(float).eps)).mean(axis=0),
+                      index=full["Class abundances"].columns)
+    candidates = [c for c in share.sort_values(kind="stable").index if share[c] < threshold and c not in protect]
+    table = pd.DataFrame({"class": candidates, "mean_share": [100 * share[c] for c in candidates],
+                          "delta_log_evidence": np.nan, "removed": False})
+    if not candidates or len(classes) < 2:
+        return classes, table
+    sigma2 = full["sigma2"].to_numpy()
+    current = classes
+    current_ev = evidence(fit_classes(current, sigma2), len(current))
+    for i, c in enumerate(candidates):
+        trial = [x for x in current if x != c]
+        if not trial:
+            continue
+        ev = evidence(fit_classes(trial, sigma2), len(trial))
+        table.loc[i, "delta_log_evidence"] = ev - current_ev
+        if ev - current_ev >= min_evidence:
+            table.loc[i, "removed"] = True
+            current, current_ev = trial, ev
+    return current, table

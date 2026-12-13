@@ -42,7 +42,10 @@ simulated_annealing(
   class_groups = NULL,
   identifiability_threshold = 10,
   correlation = TRUE,
-  prior_sd = NULL
+  prior_sd = NULL,
+  test_absent = TRUE,
+  absent_threshold = 0.02,
+  absent_evidence = 10
 )
 
 simulated_annealing_new(...)
@@ -160,6 +163,21 @@ draw) are returned as well.}
 between two classes with an identical fit (see \code{trade_limits()})
 spans a median of at least this many percent of Tchla, in any cluster.
 Inf turns the warning off.}
+
+\item{test_absent}{Test whether small classes are present at all (default
+TRUE). Classes whose mean share of Tchla in a quick fit is below
+\code{absent_threshold} are tested one at a time, smallest first, with the
+marginal-likelihood evidence of \code{compare_models()}; a class is removed
+when the model without it has at least \code{absent_evidence} (default 10)
+more log evidence. In simulations based on \code{Sp}, this removed absent
+dinoflagellates every time and never removed dinoflagellates at 1\\% of
+Tchla; a class at about 1\\% whose marker it shares with others (Syn with
+Zea, cryptophytes) can be removed, as the pigments cannot resolve it. Removed classes appear as columns of zeros in the abundances
+(not in \code{F matrix}), a message names them, and the tests are
+returned as \code{absent_test}. A class carrying DV chl a is never tested.
+FALSE keeps every class.}
+
+\item{absent_threshold, absent_evidence}{Controls for \code{test_absent}.}
 
 \item{...}{For \code{simulated_annealing_new()}: arguments passed to
 \code{simulated_annealing()}.}
