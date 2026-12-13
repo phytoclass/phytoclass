@@ -1,0 +1,273 @@
+"""simulated_annealing_new() and its figures."""
+import warnings
+
+import numpy as np
+import pandas as pd
+
+from .checks import DV_NAMES, load_Fm, load_Fp, matrix_checks, numeric_columns
+from .fit import fit_pigments_prior
+
+PALETTE_11 = ["#999999", "#E69F00", "#56B4E9", "#009E73", "#F0E442", "#0072B2",
+              "#D55E00", "#CC79A7", "#009E73", "#001E73", "#013E73"]
+PALETTE_15 = ["#004949", "#009292", "#FF6DB6", "#FFB6DB", "#490092", "#006DDB",
+              "#B66DFF", "#6DB6FF", "#B6DBFF", "#920000", "#924900", "#DB6D00",
+              "#24FF24", "#FFFF6D", "#999999"]
+
+
+def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_checks=True,
+                            clusters=None, prior_centre=None, anneal=True, niter=100,
+                            weight_upper_bound=30, tchla_weight=1, weighting="bounded",
+                            weight_prior_n=5, method="varpro", uncertainty=False, ndraws=1000,
+                            level=0.6827, uncertainty_method="laplace", abundance_noise=True,
+                            hyper_draws=200, widen_bounds=True, max_widen=2, widen_factor=2.0, widen_threshold=2.0, anneal_subsample=300,
+                            verbose=True, seed=1, total_includes_dv=True, plot=True):
+    """Drop-in alternative to phytoclass simulated_annealing().
+
+    Port of the R function ``simulated_annealing_new()``. Samples are normalised
+    to unit row sum and weighted with the Bounded_weights formula, with Tchla
+    weighted by ``tchla_weight`` (default 1, ``weighting="bounded"``), or with weights
+    estimated from the residuals (``weighting="estimate"``); ratios are fitted by
+    variable projection with a data-calibrated prior; class abundances are
+    scaled to each sample's Tchla, and a DV chl a carrier (Prochlorococcus) is
+    set to the measured DV chl a.
+
+    ``RMSE`` is computed as in the R ``simulated_annealing()``: unweighted on the
+    row-normalised data, so it is dominated by Tchla. The original method
+    searches the ratios to minimise that RMSE, whereas this one minimises the
+    weighted error (``Weighted RMSE``), in which every pigment counts, so it can
+    report a slightly higher ``RMSE`` while fitting the marker pigments far
+    better. In synthetic tests the original gave the lower RMSE on 8 of 8
+    datasets but the larger error in class fractions on 7 of 8.
+
+    Returns a dict with ``F matrix``, ``RMSE``, ``Weighted RMSE``, ``condition number``,
+    ``Class abundances``, ``Figure``, ``MAE``, ``Error``, ``F interval``,
+    ``prior``, ``score``, ``trace``, ``weights``, ``bounds`` (ratio bounds used,
+    with any widening), ``F_mat_iter`` and ``converge_plot`` (pigment ratios
+    through the annealing, as in the original R function), ``prior_plot`` (when
+    annealing ran) and, with ``uncertainty=True``, ``Class abundances lower``,
+    ``Class abundances upper``, ``Class abundances sd`` and ``uncertainty``.
+    By default (``level=0.6827``) lower and upper span one standard deviation
+    either side; use ``level=0.95`` for 95% intervals.
+    """
+    if weighting not in ("bounded", "estimate"):
+        raise ValueError("weighting must be 'bounded' or 'estimate'.")
+    if not np.isfinite(tchla_weight) or tchla_weight <= 0:
+        raise ValueError("tchla_weight must be a positive number.")
+    prep = sa_new_prepare(S, Fmat, do_matrix_checks, clusters)
+    if weighting == "bounded":
+        weights = sa_new_weights(prep, weight_upper_bound, tchla_weight)
+    else:
+        weights = estimate_weights(prep, user_defined_min_max, prior_centre, method,
+                                   weight_upper_bound, weight_prior_n, seed, total_includes_dv)
+    rescale = _rescaler(prep, total_includes_dv)
+    fit = fit_pigments_prior(prep["S_norm"], prep["Fmat"], user_defined_min_max,
+                             clusters=prep["clusters"], prior_centre=prior_centre,
+                             do_matrix_checks=False, method=method, weights=weights,
+                             anneal=anneal, niter=niter, seed=seed, verbose=verbose,
+                             total_includes_dv=total_includes_dv, uncertainty=uncertainty,
+                             ndraws=ndraws, level=level, uncertainty_method=uncertainty_method,
+                             abundance_noise=abundance_noise, hyper_draws=hyper_draws,
+                             widen_bounds=widen_bounds, max_widen=max_widen,
+                             widen_factor=widen_factor, widen_threshold=widen_threshold,
+                             anneal_subsample=anneal_subsample,
+                             _transform=rescale)
+    S_norm, clusters = prep["S_norm"], prep["clusters"]
+    F_per = fit["F matrix"] if isinstance(fit["F matrix"], dict) else {None: fit["F matrix"]}
+    labels = list(dict.fromkeys(clusters.tolist()))
+    condition = {}
+    for label, F in zip(labels, F_per.values()):
+        rows = clusters == label
+        condition[label] = float(np.linalg.cond(F.to_numpy() @ S_norm.to_numpy()[rows].T))
+    if verbose:
+        print("\nCondition number = " + ", ".join(str(round(v)) for v in condition.values()))
+    C = rescale(fit["Class abundances"].to_numpy(), np.arange(len(S_norm)))
+    abundances = pd.DataFrame(C, index=prep["S"].index, columns=fit["Class abundances"].columns)
+    error = fit["Error"]
+    out = {
+        "F matrix": fit["F matrix"],
+        "RMSE": float(np.sqrt(np.mean(error.to_numpy() ** 2))),
+        "Weighted RMSE": float(np.sqrt(np.mean(
+            (error.to_numpy() * pd.Series(weights, index=prep["S"].columns)[error.columns].to_numpy()) ** 2))),
+        "condition number": next(iter(condition.values())) if len(condition) == 1 else condition,
+        "Class abundances": abundances,
+        "Figure": phyto_figure(abundances) if plot else None,
+        "MAE": error.abs().mean(axis=0),
+        "Error": error,
+        "F interval": fit["F interval"],
+        "prior": fit["prior"],
+        "score": fit["score"],
+        "trace": fit["trace"],
+        "weights": pd.Series(weights, index=prep["S"].columns),
+        "bounds": fit["bounds"],
+    }
+    if fit["trace"] is not None:
+        path = fit["trace"].attrs.get("ratios")
+        if path is not None:
+            keep = np.unique(np.round(np.linspace(0, len(path) - 1, min(len(path), 101))).astype(int))
+            b = fit["bounds"]
+            out["F_mat_iter"] = pd.DataFrame({
+                "iter": np.repeat(keep, len(b)), "phyto": np.tile(b["class"].to_numpy(), len(keep)),
+                "pigment": np.tile(b["pigment"].to_numpy(), len(keep)), "ratio": path[keep].ravel()})
+            if plot:
+                out["converge_plot"] = convergence_figure(out["F_mat_iter"])
+        if plot:
+            out["prior_plot"] = prior_trace_figure(fit["trace"])
+    if uncertainty:
+        unc = fit["uncertainty"]
+        out["Class abundances lower"] = unc["lower"].set_axis(prep["S"].index)
+        out["Class abundances upper"] = unc["upper"].set_axis(prep["S"].index)
+        out["Class abundances sd"] = unc["sd"].set_axis(prep["S"].index)
+        out["uncertainty"] = unc
+    return out
+
+
+def sa_new_prepare(S, Fmat, do_matrix_checks, clusters):
+    """Data preparation shared with compare_models(), as in simulated_annealing()."""
+    S = numeric_columns(S).copy()
+    if clusters is None:
+        clusters = np.ones(len(S), dtype=int)
+    clusters = np.asarray(clusters)
+    if clusters.shape != (len(S),) or pd.isna(clusters).any():
+        raise ValueError("clusters needs one non-missing label per row of S.")
+    dv = [c for c in S.columns if c.lower() in DV_NAMES]
+    if Fmat is None:
+        Fmat = load_Fp() if dv else load_Fm()
+    Fmat = pd.DataFrame(Fmat)
+    if len(dv) == 1:
+        fdv = [c for c in Fmat.columns if c.lower() in DV_NAMES]
+        if fdv:
+            S = S.rename(columns={dv[0]: fdv[0]})
+    if do_matrix_checks:
+        S, Fmat = matrix_checks(S, Fmat)
+    S = S[list(Fmat.columns)]
+    low = [c.lower() for c in S.columns]
+    reference = low.index("tchla") if "tchla" in low else S.shape[1] - 1
+    totals = S.sum(axis=1).to_numpy(dtype=float)
+    if np.any(totals <= 0):
+        raise ValueError("Every sample needs at least one nonzero pigment.")
+    return dict(S=S, Fmat=Fmat, S_norm=S.div(totals, axis=0),
+                S_chl=S.iloc[:, reference].to_numpy(dtype=float), reference=reference,
+                clusters=clusters)
+
+
+def sa_new_weights(prep, cap, tchla_weight):
+    with np.errstate(divide="ignore"):
+        w = np.minimum(1 / prep["S_norm"].mean(axis=0).to_numpy(), cap)
+    w[prep["reference"]] = tchla_weight
+    return w
+
+
+def estimate_weights(prep, user_defined_min_max, prior_centre, method, cap, nu, seed,
+                     total_includes_dv, maxit=20):
+    """w_j = 1 / sigma_j from the residuals, shrunk towards the inverse-mean shape."""
+    if not np.isfinite(nu) or nu <= 0:
+        raise ValueError("weight_prior_n must be a positive number.")
+    with np.errstate(divide="ignore"):
+        w0 = np.minimum(1 / prep["S_norm"].mean(axis=0).to_numpy(), cap)
+    w = w0.copy()
+    change = np.inf
+    for _ in range(maxit):
+        fit = fit_pigments_prior(prep["S_norm"], prep["Fmat"], user_defined_min_max,
+                                 clusters=prep["clusters"], prior_centre=prior_centre,
+                                 do_matrix_checks=False, method=method, weights=w, anneal=False,
+                                 seed=seed, total_includes_dv=total_includes_dv)
+        E = fit["Error"].to_numpy()
+        kappa2 = np.mean((E * w0) ** 2)
+        sigma2 = (np.sum(E ** 2, axis=0) + nu * kappa2 / w0 ** 2) / (len(E) + nu)
+        w_new = 1 / np.sqrt(sigma2)
+        w_new *= np.exp(np.mean(np.log(w0)) - np.mean(np.log(w_new)))
+        change = np.max(np.abs(np.log(w_new / w)))
+        w = w_new
+        if change < 0.01:
+            break
+    if change >= 0.01:
+        warnings.warn(f"Weight estimation did not converge in {maxit} iterations.")
+    return w
+
+
+def _rescaler(prep, total_includes_dv):
+    S, S_chl, Fmat = prep["S"], prep["S_chl"], prep["Fmat"]
+    dv_cols = [i for i, c in enumerate(S.columns) if c.lower() in DV_NAMES]
+    dv_class = np.flatnonzero(Fmat.iloc[:, dv_cols[0]].to_numpy() > 0) if len(dv_cols) == 1 else []
+    dv_values = S.iloc[:, dv_cols[0]].to_numpy(dtype=float) if len(dv_cols) == 1 else None
+
+    def rescale(C, rows):
+        C = np.array(C, dtype=float, copy=True)
+        if len(dv_class):
+            dv = dv_values[rows]
+            target = np.maximum(S_chl[rows] - dv, 0) if total_includes_dv else S_chl[rows]
+            others = np.setdiff1d(np.arange(C.shape[1]), dv_class)
+            total = C[:, others].sum(axis=1)
+            total[total == 0] = 1
+            C[:, others] = C[:, others] / total[:, None] * target[:, None]
+            C[:, dv_class] = (dv / len(dv_class))[:, None]
+            return C
+        total = C.sum(axis=1)
+        total[total == 0] = 1
+        return C / total[:, None] * S_chl[rows][:, None]
+    return rescale
+
+
+def phyto_figure(c_matrix):
+    """Stacked area plot of class abundances per sample (matplotlib Figure)."""
+    import matplotlib.pyplot as plt
+
+    k = c_matrix.shape[1]
+    colours = PALETTE_11 if k <= 11 else PALETTE_15 if k <= 15 else None
+    order = sorted(c_matrix.columns)  # ggplot orders the legend alphabetically
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    x = np.arange(1, len(c_matrix) + 1)
+    ax.stackplot(x, *[c_matrix[c].to_numpy() for c in order], labels=order,
+                 colors=colours[:k] if colours else None)
+    ax.set_xlim(x[0], x[-1])
+    ax.set_ylim(0, c_matrix.sum(axis=1).max() * 1.2)
+    ax.set_xlabel("Sample number")
+    ax.set_ylabel(r"Chl a concentrations (mg m$^{-3}$)")
+    ax.legend(title="Phytoplankton\nNames", bbox_to_anchor=(1.02, 1), loc="upper left",
+              frameon=False)
+    fig.tight_layout()
+    plt.close(fig)
+    return fig
+
+
+def convergence_figure(fm_iter):
+    """Pigment ratios through the annealing, one panel per class (as in R)."""
+    import matplotlib.pyplot as plt
+
+    classes = list(dict.fromkeys(fm_iter["phyto"]))
+    pigments = list(dict.fromkeys(fm_iter["pigment"]))
+    colours = dict(zip(pigments, plt.cm.tab20(np.linspace(0, 1, max(len(pigments), 2)))))
+    ncol = 3
+    nrow = int(np.ceil(len(classes) / ncol))
+    fig, axes = plt.subplots(nrow, ncol, figsize=(11, 2.6 * nrow), sharex=True, sharey=True,
+                             squeeze=False)
+    for ax, cl in zip(axes.ravel(), classes):
+        d = fm_iter[fm_iter["phyto"] == cl]
+        for pg, g in d.groupby("pigment", sort=False):
+            ax.plot(g["iter"], g["ratio"], marker="o", ms=2, lw=1, color=colours[pg], label=pg)
+        ax.set_title(cl, fontsize=9)
+        ax.set_ylim(bottom=0)
+    for ax in axes.ravel()[len(classes):]:
+        ax.axis("off")
+    handles = [plt.Line2D([], [], color=colours[p], marker="o", lw=1) for p in pigments]
+    fig.legend(handles, pigments, title="Pigment", loc="center right", frameon=False)
+    fig.supxlabel("Iteration Number")
+    fig.supylabel("Pigment Ratio")
+    fig.tight_layout(rect=(0, 0, 0.88, 1))
+    plt.close(fig)
+    return fig
+
+
+def prior_trace_figure(trace):
+    """Annealing score per iteration (matplotlib Figure)."""
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(7, 4))
+    ax.plot(trace["iter"], trace["score"], color="#999999", label="Current")
+    ax.plot(trace["iter"], trace["best"], color="#0072B2", label="Best")
+    ax.set_xlabel("Iteration Number")
+    ax.set_ylabel("Log marginal likelihood")
+    ax.legend(frameon=False)
+    fig.tight_layout()
+    plt.close(fig)
+    return fig

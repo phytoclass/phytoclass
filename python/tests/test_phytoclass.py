@@ -1,0 +1,250 @@
+import os
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import phytoclass as pc
+
+
+def two_class():
+    F = pd.DataFrame([[.35, 0, .2, 1], [0, .8, .1, 1]], index=["A", "B"],
+                     columns=["p", "q", "r", "Tchla"])
+    bounds = pd.DataFrame({"Class": ["A", "A", "B", "B", "A", "B"],
+                           "Pig_Abbrev": ["p", "r", "q", "r", "Tchla", "Tchla"],
+                           "min": [.1, .05, .2, .02, 1, 1], "max": [.9, .6, 1.1, .4, 1, 1]})
+    rng = np.random.default_rng(11)
+    C = rng.gamma(1, size=(40, 2))
+    S = pd.DataFrame(C @ F.to_numpy() * np.exp(rng.normal(0, .03, (40, 4))), columns=F.columns)
+    return F, bounds, C, S
+
+
+def test_data_and_checks():
+    S, F = pc.matrix_checks(pc.load_Sm(), pc.load_Fm())
+    assert list(S.columns) == list(F.columns)
+    assert "Lut" not in S.columns  # all-zero pigment removed
+    lo, hi = pc.default_min_max(pc.load_min_max(), F)
+    assert np.all(hi >= lo) and np.all(lo[F.to_numpy() == 0] == 0)
+
+
+def test_fit_pigments_recovers_exact_data():
+    F, bounds, C, _ = two_class()
+    S = pd.DataFrame(C @ F.to_numpy(), columns=F.columns)
+    fit = pc.fit_pigments(S, F, bounds, n_starts=2)
+    assert fit["objective"] < 1e-12
+    assert np.abs(fit["Class abundances"].to_numpy() - C).max() < 1e-5
+
+
+def test_prior_fit_clusters_and_intervals():
+    F, bounds, C, S = two_class()
+    cl = np.repeat([1, 2], 20)
+    fit = pc.fit_pigments_prior(S, F, bounds, clusters=cl, niter=15)
+    assert isinstance(fit["F matrix"], dict) and len(fit["F matrix"]) == 2
+    assert len(fit["trace"]) == 15
+    for k in (1, 2):
+        Fk, iv = fit["F matrix"][k], fit["F interval"][k]
+        assert np.all(Fk.to_numpy() >= iv["lower"].to_numpy() - 1e-12)
+        assert np.all(Fk.to_numpy() <= iv["upper"].to_numpy() + 1e-12)
+    frac = fit["Class abundances"].to_numpy()
+    assert np.abs(frac / frac.sum(1, keepdims=True) - C / C.sum(1, keepdims=True)).max() < .05
+    single = pc.fit_pigments_prior(S, F, bounds, niter=15)
+    assert single["trace"] is not None and isinstance(single["F matrix"], pd.DataFrame)
+    assert np.all(single["prior"]["shift"] == 0)
+
+
+def test_simulated_annealing_new_output():
+    Sm = pc.load_Sm()
+    res = pc.simulated_annealing_new(Sm, verbose=False, anneal=False)
+    for key in ("F matrix", "RMSE", "condition number", "Class abundances", "Figure", "MAE",
+                "Error"):
+        assert key in res
+    assert np.abs(res["Class abundances"].sum(axis=1).to_numpy() - Sm["Tchla"].to_numpy()).max() < 1e-10
+    # Reference values from the R implementation (phytoclass 2.3.1.9008, Tchla weight 1).
+    assert abs(res["RMSE"] - 0.0268933) < 1e-6
+    frac = res["Class abundances"].div(res["Class abundances"].sum(axis=1), axis=0).mean()
+    assert abs(frac["Diatoms-2"] - 0.4112) < 2e-3 and abs(frac["Haptophytes"] - 0.2054) < 2e-3
+
+
+def test_prochlorococcus_data():
+    Sp = pc.load_Sp()
+    res = pc.simulated_annealing_new(Sp, verbose=False, plot=False)
+    assert "Pro" in res["Class abundances"].columns
+    assert np.abs(res["Class abundances"].sum(axis=1).to_numpy() - Sp["Tchla"].to_numpy()).max() < 1e-10
+
+
+def test_samplewise_and_enumerated_solves_agree():
+    from phytoclass.engine import Problem
+    F, _, C, S = two_class()
+    w = np.array([2., 1., 3., 1.])
+    import phytoclass.engine as eng
+    la, ga, Ca = Problem(S.to_numpy(), w).evaluate(F.to_numpy(), collect=True)
+    old = eng._SAMPLEWISE_LIMIT
+    eng._SAMPLEWISE_LIMIT = 0  # force the enumerated (GPU-style) solve on the CPU
+    try:
+        lb, gb, Cb = Problem(S.to_numpy(), w).evaluate(F.to_numpy(), collect=True)
+    finally:
+        eng._SAMPLEWISE_LIMIT = old
+    assert abs(la - lb) < 1e-10 and np.abs(ga - gb).max() < 1e-8 and np.abs(Ca - Cb).max() < 1e-8
+
+
+@pytest.mark.skipif(os.environ.get("PHYTOCLASS_TEST_GPU") != "true", reason="GPU test disabled")
+def test_gpu_matches_cpu():
+    F, bounds, _, S = two_class()
+    cpu = pc.fit_pigments_prior(S, F, bounds, anneal=False)
+    gpu = pc.fit_pigments_prior(S, F, bounds, anneal=False, method="gpu")
+    assert np.abs(cpu["F matrix"].to_numpy() - gpu["F matrix"].to_numpy()).max() < 1e-3
+
+
+# ---- 2.3.1.9007 features -------------------------------------------------
+def test_uncertainty_brackets_estimate_and_covers_truth():
+    res = pc.simulated_annealing_new(pc.load_Sm(), verbose=False, uncertainty=True, ndraws=300,
+                                     plot=False)
+    C = res["Class abundances"].to_numpy()
+    assert np.all(C >= res["Class abundances lower"].to_numpy() - 1e-9)
+    assert np.all(C <= res["Class abundances upper"].to_numpy() + 1e-9)
+    assert res["uncertainty"]["method"] == "laplace"
+    rng = np.random.default_rng(3)
+    F, bounds, _, _ = two_class()
+    Ct = rng.exponential(1, (60, 2))
+    S = pd.DataFrame(np.maximum(Ct @ F.to_numpy() + rng.normal(0, .01, (60, 4)), 0), columns=F.columns)
+    fit = pc.fit_pigments_prior(S, F, bounds, weights=np.ones(4), uncertainty=True, ndraws=400, level=0.95)
+    inside = (Ct >= fit["uncertainty"]["lower"].to_numpy()) & (Ct <= fit["uncertainty"]["upper"].to_numpy())
+    assert inside.mean() > 0.8
+
+
+def test_psis_runs_with_diagnostic():
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = pc.simulated_annealing_new(pc.load_Sm(), verbose=False, uncertainty=True,
+                                         uncertainty_method="psis", ndraws=300, plot=False)
+    assert np.isfinite(res["uncertainty"]["k"]).all() and (res["uncertainty"]["ess"] > 1).all()
+
+
+def test_prochlorococcus_equals_dv_chla():
+    Sp = pc.load_Sp()
+    res = pc.simulated_annealing_new(Sp, verbose=False, plot=False)
+    assert np.abs(res["Class abundances"]["Pro"].to_numpy() - Sp["Dvchla"].to_numpy()).max() < 1e-12
+    assert np.abs(res["Class abundances"].sum(axis=1).to_numpy() - Sp["Tchla"].to_numpy()).max() < 1e-10
+
+
+def test_estimated_weights_match_r():
+    res = pc.simulated_annealing_new(pc.load_Sm(), verbose=False, weighting="estimate", plot=False)
+    w = res["weights"]
+    assert np.all(np.isfinite(w)) and np.all(w > 0)
+    # Reference from the R implementation (2.3.1.9008).
+    assert abs(w["Tchla"] - 0.5) < 0.05 and abs(w["Fuco"] - 6.3) < 0.1
+
+
+def test_typical_column_sets_prior_centre():
+    F, bounds, C, S = two_class()
+    tab = bounds.copy()
+    tab["typical"] = [.5, np.nan, .4, np.nan, 1, 1]
+    fit = pc.fit_pigments_prior(S, F, tab, weights=np.ones(4))
+    centre = fit["prior"]["centre"]
+    assert abs(centre.loc["A", "p"] - .5) < 1e-12 and abs(centre.loc["B", "q"] - .4) < 1e-12
+    assert abs(centre.loc["A", "r"] - np.sqrt(.05 * .6)) < 1e-12
+
+
+def test_compare_models_keeps_present_class():
+    rng = np.random.default_rng(4)
+    F3 = pd.DataFrame([[.35, 0, 0, 1], [0, .8, 0, 1], [0, .3, .5, 1]], index=["A", "B", "D"],
+                      columns=["p", "q", "s", "Tchla"])
+    S3 = pd.DataFrame(rng.exponential(1, (50, 3)) @ F3.to_numpy() * np.exp(rng.normal(0, .03, (50, 4))),
+                      columns=F3.columns)
+    b3 = pd.DataFrame({"Class": ["A", "B", "D", "D", "A", "B", "D"],
+                       "Pig_Abbrev": ["p", "q", "q", "s", "Tchla", "Tchla", "Tchla"],
+                       "min": [.1, .2, .1, .2, 1, 1, 1], "max": [.9, 1.1, .6, .9, 1, 1, 1]})
+    cm = pc.compare_models(S3, {"all": ["A", "B", "D"], "no_D": ["A", "B"]}, F3, b3,
+                           do_matrix_checks=False)
+    assert cm["model"][0] == "all" and abs(cm["probability"].sum() - 1) < 1e-12
+
+
+def test_compare_models_sm_matches_r():
+    Fm = pc.load_Fm()
+    cm = pc.compare_models(pc.load_Sm(), {"full": list(Fm.index),
+                                          "no_Syn": [c for c in Fm.index if c != "Syn"]},
+                           anneal=False)
+    assert cm["model"][0] == "full"
+    assert abs(cm.loc[cm["model"] == "no_Syn", "delta"].iloc[0] + 8.422) < 0.01
+
+
+# ---- 2.3.1.9009 features -------------------------------------------------
+def test_bound_widening_reaches_ratio_outside_bounds():
+    rng = np.random.default_rng(21)
+    F = pd.DataFrame([[1.2, 0, 1], [0, .5, 1]], index=["A", "B"], columns=["p", "q", "Tchla"])
+    b = pd.DataFrame({"Class": ["A", "B", "A", "B"], "Pig_Abbrev": ["p", "q", "Tchla", "Tchla"],
+                      "min": [.1, .2, 1, 1], "max": [.4, .9, 1, 1]})
+    C = rng.exponential(1, (40, 2))
+    S = pd.DataFrame(C @ F.to_numpy() * np.exp(rng.normal(0, .02, (40, 3))), columns=F.columns)
+    f0 = pc.fit_pigments_prior(S, F, b, weights=np.ones(3), widen_bounds=False, niter=10)
+    f1 = pc.fit_pigments_prior(S, F, b, weights=np.ones(3), niter=10)
+    row = f1["bounds"]["class"] == "A"
+    assert f1["bounds"].loc[row, "widened"].iloc[0] >= 1
+    assert f1["F matrix"].loc["A", "p"] > 0.4 and f1["RMSE"] < f0["RMSE"]
+
+
+def test_prior_sampling_for_intervals():
+    F, bounds, C, S = two_class()
+    f = pc.fit_pigments_prior(S, F, bounds, weights=np.ones(4), niter=10, uncertainty=True,
+                              ndraws=200, hyper_draws=40)
+    assert 1 <= f["hyper_samples"] <= 13  # weighted grid over the prior width
+    assert np.all(f["uncertainty"]["upper"].to_numpy() >= f["uncertainty"]["lower"].to_numpy())
+    S2 = pd.concat([S, S * 1.1], ignore_index=True)
+    f2 = pc.fit_pigments_prior(S2, F, bounds, clusters=np.repeat([1, 2], len(S)), weights=np.ones(4),
+                               niter=10, uncertainty=True, ndraws=200, hyper_draws=40)
+    assert f2["hyper_samples"] == 30
+
+
+def test_weighted_rmse_reported():
+    res = pc.simulated_annealing_new(pc.load_Sm(), verbose=False, anneal=False, plot=False)
+    w = res["weights"][res["Error"].columns].to_numpy()
+    expect = np.sqrt(np.mean((res["Error"].to_numpy() * w) ** 2))
+    assert abs(res["Weighted RMSE"] - expect) < 1e-12 and res["Weighted RMSE"] > res["RMSE"]
+
+
+def test_anneal_subsample_refits_all_samples():
+    F, bounds, C, S = two_class()
+    S2 = pd.concat([S] * 6, ignore_index=True) * np.exp(np.random.default_rng(3).normal(0, 0.02, (6 * len(S), S.shape[1])))
+    f = pc.fit_pigments_prior(S2, F, bounds, weights=np.ones(4), niter=10, anneal_subsample=30)
+    full = pc.fit_pigments_prior(S2, F, bounds, weights=np.ones(4), niter=10, anneal_subsample=np.inf)
+    assert f["Class abundances"].shape[0] == len(S2)
+    assert np.max(np.abs(f["F matrix"].to_numpy() - full["F matrix"].to_numpy())) < 0.05
+
+
+def test_chemtax_runs_and_respects_limits():
+    Sm = pc.load_Sm()
+    r = pc.chemtax(Sm, n_runs=6, keep=2, maxit=200, plot=False)
+    assert np.allclose(r["Class abundances"].sum(axis=1).to_numpy(), Sm["Tchla"].to_numpy())
+    lim = r["limits"]
+    assert np.all(lim["estimate"] >= lim["lower"] * (1 - 1e-9)) and np.all(lim["estimate"] <= lim["upper"] * (1 + 1e-9))
+    assert r["runs"]["averaged"].sum() == 2
+
+
+def test_chemtax_recovers_seeded_truth():
+    F, bounds, C, S = two_class()
+    exact = pd.DataFrame(C @ F.to_numpy(), columns=F.columns)
+    r = pc.chemtax(exact, (F > 0).astype(float), seed_ratios=F, user_defined_min_max=bounds,
+                   do_matrix_checks=False, n_runs=4, keep=1, optimizer="lbfgs", plot=False)
+    assert np.max(np.abs(r["F matrix"].to_numpy() - F.to_numpy())) < 1e-3
+    Sp = pc.load_Sp()
+    rp = pc.chemtax(Sp, n_runs=4, keep=2, optimizer="lbfgs", plot=False)
+    assert np.allclose(rp["Class abundances"]["Pro"].to_numpy(), Sp["Dvchla"].to_numpy())
+
+
+def test_simulated_annealing_is_the_new_solver():
+    Sm = pc.load_Sm()
+    a = pc.simulated_annealing(Sm, verbose=False, anneal=False, plot=False)
+    b = pc.simulated_annealing_new(Sm, verbose=False, anneal=False, plot=False)
+    assert np.allclose(a["Class abundances"].to_numpy(), b["Class abundances"].to_numpy())
+
+
+def test_sd_reporting_and_convergence_plot():
+    Sm = pc.load_Sm()
+    r = pc.simulated_annealing(Sm, verbose=False, uncertainty=True, ndraws=200, niter=10)
+    assert r["uncertainty"]["level"] == 0.6827
+    assert r["Class abundances sd"].shape == r["Class abundances"].shape
+    assert "sd" in r["F interval"]
+    assert set(r["F_mat_iter"].columns) == {"iter", "phyto", "pigment", "ratio"}
+    assert r["F_mat_iter"]["iter"].max() == 10
+    assert r["converge_plot"] is not None and r["prior_plot"] is not None

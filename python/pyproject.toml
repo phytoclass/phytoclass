@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "phytoclass"
+version = "3.0.0.9000"
+description = "Phytoplankton class abundances from HPLC pigments (variable projection with a data-calibrated prior)"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "GPL-3.0-or-later" }
+authors = [{ name = "Alexander Hayward" }]
+dependencies = ["numpy>=1.22", "scipy>=1.9", "pandas>=1.4", "matplotlib>=3.5"]
+
+[project.optional-dependencies]
+gpu = ["cupy-cuda12x"]
+test = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+phytoclass = ["data/*.csv"]

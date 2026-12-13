@@ -1,0 +1,67 @@
+"""compare_models(): rank sets of classes by approximate marginal likelihood."""
+import numpy as np
+import pandas as pd
+
+from .annealing import estimate_weights, sa_new_prepare, sa_new_weights
+from .fit import fit_pigments_prior
+
+
+def compare_models(S, models, Fmat=None, user_defined_min_max=None, do_matrix_checks=True,
+                   clusters=None, prior_centre=None, anneal=True, niter=100, weighting="bounded",
+                   weight_upper_bound=30, tchla_weight=1, weight_prior_n=5, method="varpro",
+                   seed=1, total_includes_dv=True):
+    """Port of the R function ``compare_models()``.
+
+    ``models`` maps a model name to the list of classes (rows of ``Fmat``) it
+    contains. All models share one residual variance per cluster, from the
+    unpenalised fit of the full class set; the ratios are integrated by Laplace's
+    method and each profiled abundance is charged half the log of the number of
+    pigments (BIC). The comparison is approximate: in synthetic tests it kept
+    every class that was present but kept an absent class in three of five
+    datasets, with overconfident probabilities.
+
+    Returns a DataFrame (best first) with classes, ratios, log_evidence, delta,
+    probability and RMSE; the fits are in ``.attrs["fits"]``.
+    """
+    if not isinstance(models, dict) or not models:
+        raise ValueError("models must be a non-empty dict of class-name lists.")
+    prep = sa_new_prepare(S, Fmat, do_matrix_checks, clusters)
+    unknown = sorted(set(c for v in models.values() for c in v) - set(prep["Fmat"].index))
+    if unknown:
+        raise ValueError("Classes not in Fmat (after matrix checks): " + ", ".join(unknown))
+    if weighting == "bounded":
+        weights = sa_new_weights(prep, weight_upper_bound, tchla_weight)
+    elif weighting == "estimate":
+        weights = estimate_weights(prep, user_defined_min_max, prior_centre, method,
+                                   weight_upper_bound, weight_prior_n, seed, total_includes_dv)
+    else:
+        raise ValueError("weighting must be 'bounded' or 'estimate'.")
+    full = fit_pigments_prior(prep["S_norm"], prep["Fmat"], user_defined_min_max,
+                              clusters=prep["clusters"], prior_centre=prior_centre,
+                              do_matrix_checks=False, method=method, weights=weights,
+                              anneal=False, seed=seed, total_includes_dv=total_includes_dv)
+    sigma2 = full["sigma2"].to_numpy()
+    p = prep["S_norm"].shape[1]
+    n = len(prep["S_norm"])
+    rows, fits = [], {}
+    for name, classes in models.items():
+        classes = list(dict.fromkeys(classes))
+        Fsub = prep["Fmat"].loc[classes]
+        centre = None if prior_centre is None else pd.DataFrame(prior_centre).loc[classes]
+        fit = fit_pigments_prior(prep["S_norm"], Fsub, user_defined_min_max,
+                                 clusters=prep["clusters"], prior_centre=centre,
+                                 do_matrix_checks=False, method=method, weights=weights,
+                                 anneal=anneal, niter=niter, seed=seed,
+                                 total_includes_dv=total_includes_dv, sigma2=sigma2)
+        fits[name] = fit
+        evidence = fit["score"] - 0.5 * n * len(classes) * np.log(p)
+        rows.append(dict(model=name, classes=len(classes),
+                         ratios=int((fit["prior"]["sd_log"].to_numpy() > 0).sum()),
+                         log_evidence=evidence, RMSE=fit["RMSE"]))
+    out = pd.DataFrame(rows)
+    out["delta"] = out["log_evidence"] - out["log_evidence"].max()
+    out["probability"] = np.exp(out["delta"]) / np.exp(out["delta"]).sum()
+    out = out[["model", "classes", "ratios", "log_evidence", "delta", "probability", "RMSE"]]
+    out = out.sort_values("log_evidence", ascending=False).reset_index(drop=True)
+    out.attrs["fits"] = fits
+    return out
