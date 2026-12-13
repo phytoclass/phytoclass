@@ -308,7 +308,7 @@ ps <- suppressWarnings(simulated_annealing(Sp, user_defined_min_max = mm, verbos
 stopifnot(abs(ps$prior$sd_log["Haptophytes", "X19hex"] - 0.2) < 1e-12,
           ps$prior$sd_log["Haptophytes", "Fuco"] > 0.2)
 # Warning for classes that cannot be separated, and none when switched off.
-w <- tryCatch(simulated_annealing(Sp, verbose = FALSE, niter = 5), warning = function(w) conditionMessage(w))
+w <- tryCatch(simulated_annealing(Sp, verbose = FALSE, niter = 5, test_absent = "off"), warning = function(w) conditionMessage(w))
 stopifnot(is.character(w), grepl("cannot be separated", w))
 quiet <- withCallingHandlers(simulated_annealing(Sp, verbose = FALSE, niter = 5,
                                                 identifiability_threshold = Inf),
@@ -333,18 +333,54 @@ fq1 <- fit_pigments_prior(Sq, (Fq > 0) * 1, bq, niter = 10, widen_sole_markers =
 b0 <- fq0$bounds[fq0$bounds$class == "B", ]; b1 <- fq1$bounds[fq1$bounds$class == "B", ]
 stopifnot(b0$min_used == b0$min, b0$widened == 0L, b0$at_bound, b1$min_used < b1$min, b1$widened > 0L)
 
-# 3.0.0.9005: small classes the data do not support are removed by default
-# and kept with test_absent = FALSE; removed classes stay as zero columns.
-ab <- suppressMessages(suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 10)))
+# 3.0.0.9008: small classes the data do not support are flagged by default
+# ("warn"), removed with "remove" (zero abundance, NA uncertainty), and not
+# tested with "off"; TRUE/FALSE read as "remove"/"off".
+warned <- NULL
+ab_w <- suppressMessages(withCallingHandlers(simulated_annealing(Sp, verbose = FALSE, niter = 10, identifiability_threshold = Inf),
+  warning = function(w) { if (grepl("do not support", conditionMessage(w))) warned <<- conditionMessage(w); invokeRestart("muffleWarning") }))
+tw <- ab_w$absent_test
+stopifnot(!is.null(warned), grepl("complexity penalty", warned), tw$favours_removal[tw$class == "Syn"], !any(tw$removed),
+          "Syn" %in% rownames(ab_w[["F matrix"]]),
+          isTRUE(all.equal(tw$delta_log_evidence, tw$delta_fit + tw$delta_penalty)),
+          all(abs(tw$delta_penalty[!is.na(tw$delta_penalty)] - 0.5 * nrow(Sp) * log(ncol(ab_w[["F matrix"]]))) < 1e-8))
+ab <- suppressMessages(suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 10, test_absent = "remove",
+                                                            uncertainty = TRUE, ndraws = 50)))
 rm_ab <- ab$absent_test$class[ab$absent_test$removed]
 stopifnot("Syn" %in% rm_ab, !("Dinoflagellates-1" %in% rm_ab), all(ab[["Class abundances"]]$Syn == 0),
-          !("Syn" %in% rownames(ab[["F matrix"]])),
-          all(abs(rowSums(ab[["Class abundances"]]) - Sp$Tchla) < 1e-8))
-ab0 <- suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 10, test_absent = FALSE))
-stopifnot(is.null(ab0$absent_test), "Syn" %in% rownames(ab0[["F matrix"]]),
+          all(is.na(ab[["Class abundances sd"]]$Syn)), all(is.na(ab[["Class abundances upper"]]$Syn)),
+          !("Syn" %in% rownames(ab[["F matrix"]])), all(abs(rowSums(ab[["Class abundances"]]) - Sp$Tchla) < 1e-8))
+ab_true <- suppressMessages(suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 5, test_absent = TRUE)))
+stopifnot(any(ab_true$absent_test$removed))
+ab0 <- suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 10, test_absent = "off"))
+ab0f <- suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 5, test_absent = FALSE))
+stopifnot(is.null(ab0$absent_test), is.null(ab0f$absent_test), "Syn" %in% rownames(ab0[["F matrix"]]),
           identical(names(ab0[["Class abundances"]]), names(ab[["Class abundances"]])))
-msg <- tryCatch(suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 5)), message = function(m) conditionMessage(m))
-stopifnot(is.character(msg), grepl("test_absent = FALSE", msg))
+msg <- tryCatch(suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 5, test_absent = "remove")),
+                message = function(m) conditionMessage(m))
+stopifnot(is.character(msg), grepl("uncertainty NA", msg))
+
+# Regression: no class under the threshold (crashed in 3.0.0.9007).
+set.seed(4)
+Fr <- as.matrix(Fm); Fr[Fr > 0] <- 1
+limr <- phytoclass:::Default_min_max(as.data.frame(min_max), Fr)
+Ftr <- Fr; Ftr[Fr > 0] <- sqrt(limr[[1]] * limr[[2]])
+Sr <- as.data.frame(matrix(runif(30 * 8, 0.5, 1), 30) %*% Ftr); colnames(Sr) <- colnames(Fr)
+rr <- suppressWarnings(simulated_annealing(Sr, Fr, do_matrix_checks = FALSE, verbose = FALSE, niter = 5, test_absent = "remove"))
+stopifnot(is.data.frame(rr$absent_test), nrow(rr$absent_test) == 0L)
+# Regression: every ratio fixed (crashed in 3.0.0.9007).
+mmf <- data.frame(Class = rownames(Fr)[which(Fr > 0, arr.ind = TRUE)[, 1]], Pig_Abbrev = colnames(Fr)[which(Fr > 0, arr.ind = TRUE)[, 2]])
+mmf$min <- mmf$max <- Ftr[cbind(match(mmf$Class, rownames(Fr)), match(mmf$Pig_Abbrev, colnames(Fr)))]
+Cf <- matrix(runif(30 * 8, 0.5, 1), 30); Cf[, 8] <- 0.001
+Sf <- as.data.frame(Cf %*% Ftr); colnames(Sf) <- colnames(Fr)
+rf <- suppressWarnings(simulated_annealing(Sf, Fr, do_matrix_checks = FALSE, verbose = FALSE, user_defined_min_max = mmf,
+                                           test_absent = "remove"))
+stopifnot(all(grepl("not tested", rf$absent_test$note[rf$absent_test$class == "Syn"])), !any(rf$absent_test$removed))
+# Regression: a rare own marker is kept by Matrix_checks() (1 of 116 samples).
+big <- Sm[rep(1:29, 4), ]; big$Per <- 0; big$Per[7] <- 0.01
+rb <- suppressMessages(suppressWarnings(simulated_annealing(big, verbose = FALSE, niter = 5)))
+stopifnot("Dinoflagellates-1" %in% rownames(rb[["F matrix"]]), "Per" %in% colnames(rb[["F matrix"]]))
+stopifnot(!("Per" %in% colnames(Matrix_checks(big, Fm)$Snew)), "Per" %in% colnames(Matrix_checks(big, Fm, keep_pigments = "Per")$Snew))
 
 # A class whose own marker pigment is detected is never removed; a detection
 # limit above the measured values lets it be tested again.
@@ -352,16 +388,16 @@ rare_w <- NULL
 sm_t <- suppressMessages(withCallingHandlers(simulated_annealing(Sm, verbose = FALSE, niter = 10),
   warning = function(w) { if (grepl("detected in only", conditionMessage(w))) rare_w <<- conditionMessage(w)
                           invokeRestart("muffleWarning") }))$absent_test
-stopifnot(!sm_t$removed[sm_t$class == "Dinoflagellates-1"], grepl("Per detected in 1 of 29 samples \\(rare\\)", sm_t$note[sm_t$class == "Dinoflagellates-1"]),
+stopifnot(!sm_t$favours_removal[sm_t$class == "Dinoflagellates-1"], grepl("Per detected in 1 of 29 samples \\(rare\\)", sm_t$note[sm_t$class == "Dinoflagellates-1"]),
           !is.null(rare_w), grepl("kept for the whole dataset", rare_w))
-sm_r <- suppressMessages(suppressWarnings(simulated_annealing(Sm, verbose = FALSE, niter = 10, rare_marker = "test")))$absent_test
+sm_r <- suppressMessages(suppressWarnings(simulated_annealing(Sm, verbose = FALSE, niter = 10, rare_marker = "test", test_absent = "remove")))$absent_test
 stopifnot(sm_r$removed[sm_r$class == "Dinoflagellates-1"], grepl("^tested", sm_r$note[sm_r$class == "Dinoflagellates-1"]))
+sp_t <- ab$absent_test
+stopifnot(!sp_t$removed[sp_t$class == "Cryptophytes"], grepl("Allo detected", sp_t$note[sp_t$class == "Cryptophytes"]))
+sm_dl <- suppressMessages(suppressWarnings(simulated_annealing(Sm, verbose = FALSE, niter = 10, test_absent = "remove",
+                                                               detection_limit = c(Per = 0.05))))$absent_test
+stopifnot(sm_dl$note[sm_dl$class == "Dinoflagellates-1"] == "tested", sm_dl$removed[sm_dl$class == "Dinoflagellates-1"])
 sp_rw <- FALSE
 invisible(suppressMessages(withCallingHandlers(simulated_annealing(Sp, verbose = FALSE, niter = 5, identifiability_threshold = Inf),
   warning = function(w) { if (grepl("detected in only", conditionMessage(w))) sp_rw <<- TRUE; invokeRestart("muffleWarning") })))
 stopifnot(!sp_rw)
-sp_t <- ab$absent_test
-stopifnot(!sp_t$removed[sp_t$class == "Cryptophytes"], grepl("Allo detected", sp_t$note[sp_t$class == "Cryptophytes"]))
-sm_dl <- suppressMessages(suppressWarnings(simulated_annealing(Sm, verbose = FALSE, niter = 10,
-                                                               detection_limit = c(Per = 0.05))))$absent_test
-stopifnot(sm_dl$note[sm_dl$class == "Dinoflagellates-1"] == "tested", sm_dl$removed[sm_dl$class == "Dinoflagellates-1"])

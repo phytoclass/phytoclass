@@ -5,12 +5,16 @@
 \title{This function ensures S and F matrices are properly formatted and ordered
 for the simulated annealing function.}
 \usage{
-Matrix_checks(S, Fmat)
+Matrix_checks(S, Fmat, keep_pigments = NULL)
 }
 \arguments{
 \item{S}{Sample data matrix – a matrix of pigment samples}
 
 \item{Fmat}{Pigment to taxa matrix}
+
+\item{keep_pigments}{Optional pigment names never removed by the 1\% rule
+(used by \code{simulated_annealing()} for marker pigments detected in
+any sample).}
 }
 \value{
 Named list with new S and Fmat matrices

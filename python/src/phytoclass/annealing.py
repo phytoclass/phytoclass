@@ -24,7 +24,7 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                             verbose=True, seed=1, total_includes_dv=True, plot=True,
                             curvature="gauss_newton", class_groups=None,
                             identifiability_threshold=10.0, correlation=True, prior_sd=None,
-                            test_absent=True, absent_threshold=0.02, absent_evidence=10.0,
+                            test_absent="warn", absent_threshold=0.02, absent_evidence=10.0,
                             detection_limit=0.0, rare_marker="keep", rare_marker_fraction=0.1):
     """Drop-in alternative to phytoclass simulated_annealing().
 
@@ -63,14 +63,16 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
     with ``uncertainty=True``, their lower, upper and sd computed within each
     draw.
 
-    ``test_absent=True`` (default) tests classes averaging under
-    ``absent_threshold`` of Tchla in a quick fit, smallest first, and removes a
-    class when the model without it has at least ``absent_evidence`` more log
-    evidence (as in ``compare_models()``). Removed classes are zero columns in
-    the abundances, are named in a message, and the tests are returned as
-    ``absent_test``. A class is never removed when a marker pigment of its own
-    (no other class in ``Fmat`` has it, e.g. peridinin, alloxanthin) is above
-    ``detection_limit`` (a number, or a dict by pigment; default 0) in at
+    ``test_absent`` tests classes averaging under ``absent_threshold`` of Tchla
+    in a quick fit, in turn, with the evidence of ``compare_models()``; a class
+    is flagged when the model without it has at least ``absent_evidence`` more
+    log evidence. ``absent_test`` splits each test into the change in fit and
+    the complexity penalty. ``"warn"`` (default) keeps flagged classes with a
+    warning; ``"remove"`` removes them (abundance 0, lower/upper/sd NaN);
+    ``"off"`` skips the test (True/False are read as "remove"/"off"). A class
+    is never flagged when a marker pigment of its own (no other class in
+    ``Fmat`` has it, e.g. peridinin, alloxanthin) is above ``detection_limit``
+    (a number, or a dict by pigment; default 0) in at
     least one sample, or when it carries DV chl a. A small class kept only
     because its own markers are seen in fewer than ``rare_marker_fraction``
     (10%) of samples triggers a warning; ``rare_marker="test"`` lets the
@@ -81,7 +83,7 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
         raise ValueError("weighting must be 'bounded' or 'estimate'.")
     if not np.isfinite(tchla_weight) or tchla_weight <= 0:
         raise ValueError("tchla_weight must be a positive number.")
-    prep = sa_new_prepare(S, Fmat, do_matrix_checks, clusters)
+    prep = sa_new_prepare(S, Fmat, do_matrix_checks, clusters, detection_limit)
     if weighting == "bounded":
         weights = sa_new_weights(prep, weight_upper_bound, tchla_weight)
     else:
@@ -89,7 +91,13 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                                    weight_upper_bound, weight_prior_n, seed, total_includes_dv)
     absent = None
     all_classes = list(prep["Fmat"].index)
-    if test_absent and len(all_classes) > 1:
+    if test_absent is True:
+        test_absent = "remove"
+    if test_absent is False or test_absent is None:
+        test_absent = "off"
+    if test_absent not in ("warn", "remove", "off"):
+        raise ValueError("test_absent must be 'warn', 'remove' or 'off'.")
+    if test_absent != "off" and len(all_classes) > 1:
         from .compare import detected_unique_markers, screen_absent_groups
         dv_cols = [c for c in prep["Fmat"].columns if c.lower() in DV_NAMES]
         if rare_marker not in ("keep", "test"):
@@ -110,7 +118,9 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                 i = absent.index[absent["class"] == g][0]
                 if rare_marker == "test":
                     absent.loc[i, "note"] = f"tested: {pig} detected in {n} of {N} samples (rare)"
-                    fate = "removed by the evidence test" if absent.loc[i, "removed"] else "kept by the evidence test"
+                    fate = (("removed by the evidence test" if test_absent == "remove" else
+                             "flagged by the evidence test (kept with test_absent='warn')")
+                            if absent.loc[i, "favours_removal"] else "kept by the evidence test")
                 else:
                     fate = "kept for the whole dataset"
                 parts.append(f"{pig} was detected in only {n} of {N} samples ({100 * n / N:.0f}%), so {g} was {fate}")
@@ -118,7 +128,20 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                           "detection_limit for that pigment; rare_marker='test' lets the evidence test decide; "
                           "if it is there in those samples only, consider fitting them as a separate cluster.",
                           stacklevel=2)
-        removed = list(absent.loc[absent["removed"], "class"])
+        flagged = absent[absent["favours_removal"].astype(bool).to_numpy()]
+
+        def describe(t):
+            return ", ".join(f"{c} ({sh:.1f}% of Tchla; evidence for removal {d:+.1f} = fit {fi:+.1f}, "
+                             f"complexity penalty {pe:+.1f})"
+                             for c, sh, d, fi, pe in zip(t["class"], t["mean_share"], t["delta_log_evidence"],
+                                                         t["delta_fit"], t["delta_penalty"]))
+        if len(flagged) and test_absent == "warn":
+            warnings.warn("The pigments do not support these small group(s): " + describe(flagged)
+                          + ". They may be absent, or below what the inversion can resolve; their abundances are "
+                          "reported but are not reliable. test_absent='remove' removes them; test_absent='off' "
+                          "skips the test.", stacklevel=2)
+        removed = list(flagged["class"]) if test_absent == "remove" else []
+        absent["removed"] = absent["class"].isin(removed)
         if removed:
             prep = dict(prep, Fmat=prep["Fmat"].loc[keep])
             if prior_centre is not None and hasattr(prior_centre, "index"):
@@ -129,17 +152,15 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                 class_groups = {g: [c for c in ([m] if isinstance(m, str) else m) if c not in removed]
                                 for g, m in class_groups.items()}
                 class_groups = {g: m for g, m in class_groups.items() if m} or None
-            gone = absent[absent["removed"]]
-            text = ", ".join(f"{c} ({sh:.1f}% of Tchla, log evidence {d:+.1f})"
-                             for c, sh, d in zip(gone["class"], gone["mean_share"], gone["delta_log_evidence"]))
-            print("Removed group(s) the pigments do not support (too small to detect, or absent): "
-                  + text + ". Set test_absent=False to keep every group.")
+            print("Removed group(s) the pigments do not support (absent, or too small to resolve): "
+                  + describe(flagged) + ". Their abundances are 0 and their uncertainty NA. "
+                  "test_absent='warn' keeps them.")
 
-    def pad(df):
+    def pad(df, fill=0.0):
         df = pd.DataFrame(df).copy()
         for c in all_classes:
             if c not in df.columns:
-                df[c] = 0.0
+                df[c] = fill
         return df[[c for c in all_classes if c in df.columns] + [c for c in df.columns if c not in all_classes]]
     rescale = _rescaler(prep, total_includes_dv)
     fit = fit_pigments_prior(prep["S_norm"], prep["Fmat"], user_defined_min_max,
@@ -210,9 +231,9 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
             out["prior_plot"] = prior_trace_figure(fit["trace"])
     if uncertainty:
         unc = fit["uncertainty"]
-        out["Class abundances lower"] = pad(unc["lower"].set_axis(prep["S"].index))
-        out["Class abundances upper"] = pad(unc["upper"].set_axis(prep["S"].index))
-        out["Class abundances sd"] = pad(unc["sd"].set_axis(prep["S"].index))
+        out["Class abundances lower"] = pad(unc["lower"].set_axis(prep["S"].index), np.nan)
+        out["Class abundances upper"] = pad(unc["upper"].set_axis(prep["S"].index), np.nan)
+        out["Class abundances sd"] = pad(unc["sd"].set_axis(prep["S"].index), np.nan)
         if unc.get("groups") is not None:
             for key in ("lower", "upper", "sd"):
                 out[f"Group abundances {key}"] = unc["groups"][key].set_axis(prep["S"].index)
@@ -222,7 +243,7 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
     return out
 
 
-def sa_new_prepare(S, Fmat, do_matrix_checks, clusters):
+def sa_new_prepare(S, Fmat, do_matrix_checks, clusters, detection_limit=0.0):
     """Data preparation shared with compare_models(), as in simulated_annealing()."""
     S = numeric_columns(S).copy()
     if clusters is None:
@@ -239,7 +260,13 @@ def sa_new_prepare(S, Fmat, do_matrix_checks, clusters):
         if fdv:
             S = S.rename(columns={dv[0]: fdv[0]})
     if do_matrix_checks:
-        S, Fmat = matrix_checks(S, Fmat)
+        # Marker pigments of a single class detected in any sample are never
+        # dropped by the 1% rule of matrix_checks().
+        Fpos = pd.DataFrame(Fmat)[[c for c in pd.DataFrame(Fmat).columns if c in S.columns]] > 0
+        own = [c for c in Fpos.columns if Fpos[c].sum() == 1 and c.lower() != "tchla"]
+        dl = (lambda c: detection_limit.get(c, 0.0)) if isinstance(detection_limit, dict) else (lambda c: float(detection_limit))
+        keep_pigments = [c for c in own if np.any(pd.to_numeric(S[c], errors="coerce").to_numpy(dtype=float) > dl(c))]
+        S, Fmat = matrix_checks(S, Fmat, keep_pigments=keep_pigments)
     S = S[list(Fmat.columns)]
     low = [c.lower() for c in S.columns]
     reference = low.index("tchla") if "tchla" in low else S.shape[1] - 1

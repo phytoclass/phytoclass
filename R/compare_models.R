@@ -88,7 +88,7 @@ compare_models <- function(S, models, Fmat = NULL, user_defined_min_max = NULL,
 screen_absent_groups <- function(prep, weights, user_defined_min_max, prior_centre, method,
                                  seed, total_includes_dv, cores, threshold, min_evidence,
                                  protect = character(0)) {
-  # protect: classes never removed, named by class with the reason as value.
+  # protect: classes never flagged, named by class with the reason as value.
   S <- prep$S_norm
   p <- ncol(S)
   n <- nrow(S)
@@ -100,7 +100,7 @@ screen_absent_groups <- function(prep, weights, user_defined_min_max, prior_cent
                        total_includes_dv = total_includes_dv, cores = cores, sigma2 = sigma2,
                        widen_bounds = FALSE)
   }
-  evidence <- function(f, k) f$score - 0.5 * n * k * log(p)
+  penalty <- 0.5 * n * log(p)   # charged per class by compare_models()
   classes <- rownames(prep$Fmat)
   full <- fit_classes(classes)
   C <- as.matrix(full[["Class abundances"]])
@@ -109,30 +109,41 @@ screen_absent_groups <- function(prep, weights, user_defined_min_max, prior_cent
   small <- small[order(share[small])]
   kept <- intersect(small, names(protect))
   candidates <- setdiff(small, names(protect))
-  table <- data.frame(class = c(kept, candidates), mean_share = 100 * share[c(kept, candidates)],
-                      delta_log_evidence = NA_real_, removed = FALSE,
+  ord <- c(kept, candidates)
+  m <- length(ord)
+  table <- data.frame(class = ord, mean_share = 100 * unname(share[ord]),
+                      delta_log_evidence = rep(NA_real_, m), delta_fit = rep(NA_real_, m),
+                      delta_penalty = rep(NA_real_, m), favours_removal = rep(FALSE, m),
+                      removed = rep(FALSE, m),
                       note = c(unname(protect[kept]), rep("tested", length(candidates))),
                       stringsAsFactors = FALSE)
-  if (!length(candidates) || length(classes) < 2L) {
-    rownames(table) <- NULL
+  rownames(table) <- NULL
+  if (!length(candidates) || length(classes) < 2L) return(list(keep = classes, table = table))
+  current <- classes
+  current_fit <- fit_classes(current, full$sigma2)
+  if (!is.finite(current_fit$score)) {
+    table$note[table$class %in% candidates] <- "not tested: no evidence (every ratio fixed)"
     return(list(keep = classes, table = table))
   }
-  sigma2 <- full$sigma2
-  current <- classes
-  current_ev <- evidence(fit_classes(current, sigma2), length(current))
+  # Classes are tested in turn, as if earlier flagged classes were removed.
   for (cand in candidates) {
     i <- which(table$class == cand)
     trial <- setdiff(current, cand)
     if (!length(trial)) next
-    ev <- evidence(fit_classes(trial, sigma2), length(trial))
-    table$delta_log_evidence[i] <- ev - current_ev
-    if (ev - current_ev >= min_evidence) {
-      table$removed[i] <- TRUE
+    trial_fit <- fit_classes(trial, full$sigma2)
+    if (!is.finite(trial_fit$score)) {
+      table$note[i] <- "not tested: no evidence (every ratio fixed)"
+      next
+    }
+    table$delta_fit[i] <- trial_fit$score - current_fit$score
+    table$delta_penalty[i] <- penalty
+    table$delta_log_evidence[i] <- table$delta_fit[i] + penalty
+    if (table$delta_log_evidence[i] >= min_evidence) {
+      table$favours_removal[i] <- TRUE
       current <- trial
-      current_ev <- ev
+      current_fit <- trial_fit
     }
   }
-  rownames(table) <- NULL
   list(keep = current, table = table)
 }
 

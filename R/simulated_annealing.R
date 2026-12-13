@@ -66,24 +66,29 @@
 #'   between two classes with an identical fit (see \code{trade_limits()})
 #'   spans a median of at least this many percent of Tchla, in any cluster.
 #'   Inf turns the warning off.
-#' @param test_absent Test whether small classes are present at all (default
-#'   TRUE). Classes whose mean share of Tchla in a quick fit is below
-#'   \code{absent_threshold} are tested one at a time, smallest first, with the
-#'   marginal-likelihood evidence of \code{compare_models()}; a class is removed
-#'   when the model without it has at least \code{absent_evidence} (default 10)
-#'   more log evidence. In simulations based on \code{Sp}, this removed absent
-#'   dinoflagellates every time and never removed dinoflagellates at 1\% of
-#'   Tchla; a class at about 1\% whose marker it shares with others (Syn with
-#'   Zea, cryptophytes) can be removed, as the pigments cannot resolve it. Removed classes appear as columns of zeros in the abundances
-#'   (not in \code{F matrix}), a message names them, and the tests are
-#'   returned as \code{absent_test}. A class is never removed when a marker
-#'   pigment of its own (no other class in \code{Fmat} has it, e.g. peridinin,
-#'   alloxanthin, prasinoxanthin, 19'-hex) is above \code{detection_limit} in
-#'   at least one sample, or when it carries DV chl a. FALSE keeps every class.
+#' @param test_absent Test whether small classes are supported by the data.
+#'   Classes whose mean share of Tchla in a quick fit is below
+#'   \code{absent_threshold} are tested in turn, smallest first, with the
+#'   marginal-likelihood evidence of \code{compare_models()}; a class is
+#'   flagged when the model without it has at least \code{absent_evidence} more
+#'   log evidence. \code{absent_test} reports each test, split into the change
+#'   in fit and the change in the complexity penalty
+#'   (n/2 log p per class, where n is the number of samples and p of pigments;
+#'   it dominates for small classes).
+#'   \code{"warn"} (default) keeps flagged classes and warns that they may be
+#'   absent or below what the inversion can resolve. \code{"remove"} removes
+#'   them: their abundances are 0 and their lower, upper and sd NA, as the
+#'   uncertainty of a removed class is not known. \code{"off"} skips the test.
+#'   TRUE and FALSE are read as \code{"remove"} and \code{"off"}. A class is
+#'   never flagged when a marker pigment of its own (no other class in
+#'   \code{Fmat} has it, e.g. peridinin, alloxanthin, prasinoxanthin, 19'-hex)
+#'   is above \code{detection_limit} in at least one sample, or when it carries
+#'   DV chl a; such markers are also kept by \code{Matrix_checks()} even if
+#'   they occur in 1% of samples or fewer.
 #' @param absent_threshold,absent_evidence Controls for \code{test_absent}.
 #' @param rare_marker,rare_marker_fraction A small class kept only because a
 #'   marker of its own is detected in fewer than \code{rare_marker_fraction}
-#'   (default 10\%) of samples triggers a warning. \code{"keep"} (default) keeps
+#'   (default 10%) of samples triggers a warning. \code{"keep"} (default) keeps
 #'   it; \code{"test"} lets the evidence test decide, and warns either way.
 #' @param detection_limit Concentration above which a pigment counts as
 #'   detected, in the units of \code{S}: one number, or a named vector by
@@ -134,7 +139,7 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
                                     curvature = c("gauss_newton", "hessian"),
                                     class_groups = NULL, identifiability_threshold = 10,
                                     correlation = TRUE, prior_sd = NULL,
-                                    test_absent = TRUE, absent_threshold = 0.02,
+                                    test_absent = c("warn", "remove", "off"), absent_threshold = 0.02,
                                     absent_evidence = 10, detection_limit = 0,
                                     rare_marker = c("keep", "test"), rare_marker_fraction = 0.1) {
   method <- match.arg(method)
@@ -146,7 +151,10 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
   uncertainty_method <- match.arg(uncertainty_method)
   curvature <- match.arg(curvature)
   rare_marker <- match.arg(rare_marker)
-  prep <- sa_new_prepare(S, Fmat, do_matrix_checks, clusters)
+  if (isTRUE(test_absent)) test_absent <- "remove"
+  if (isFALSE(test_absent)) test_absent <- "off"
+  test_absent <- match.arg(test_absent, c("warn", "remove", "off"))
+  prep <- sa_new_prepare(S, Fmat, do_matrix_checks, clusters, detection_limit)
   if (!is.numeric(tchla_weight) || length(tchla_weight) != 1L || !is.finite(tchla_weight) ||
       tchla_weight <= 0) stop("tchla_weight must be a positive number.")
   weights <- if (weighting == "bounded") {
@@ -158,7 +166,7 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
   # Remove small classes that the data do not support (see compare_models()).
   absent <- NULL
   all_classes <- rownames(prep$Fmat)
-  if (isTRUE(test_absent) && nrow(prep$Fmat) > 1L) {
+  if (test_absent != "off" && nrow(prep$Fmat) > 1L) {
     dv_names <- c("dvchl", "dvchla", "dv_chla")
     dv_pig <- which(tolower(colnames(prep$Fmat)) %in% dv_names)
     dv_owner <- if (length(dv_pig)) rownames(prep$Fmat)[prep$Fmat[, dv_pig] > 0] else character(0)
@@ -180,7 +188,10 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
         absent$note[i] <- sprintf("tested: %s detected in %d of %d samples (rare)", rare$pigment, rare$n,
                                   nrow(prep$S))
       fate <- if (rare_marker == "keep") "kept for the whole dataset"
-              else ifelse(absent$removed[i], "removed by the evidence test", "kept by the evidence test")
+              else ifelse(absent$favours_removal[i],
+                          if (test_absent == "remove") "removed by the evidence test"
+                          else "flagged by the evidence test (kept with test_absent = \"warn\")",
+                          "kept by the evidence test")
       warning(paste(sprintf("%s was detected in only %d of %d samples (%.0f%%), so %s was %s", rare$pigment,
                             rare$n, nrow(prep$S), 100 * rare$n / nrow(prep$S), rare$class, fate),
                     collapse = "; "),
@@ -188,7 +199,18 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
               "rare_marker = \"test\" lets the evidence test decide; if it is there in those samples only, ",
               "consider fitting them as a separate cluster.", call. = FALSE)
     }
-    removed <- absent$class[absent$removed]
+    flagged <- absent[absent$favours_removal, , drop = FALSE]
+    describe <- function(t) paste(sprintf("%s (%.1f%% of Tchla; evidence for removal %+.1f = fit %+.1f, complexity penalty %+.1f)",
+                                          t$class, t$mean_share, t$delta_log_evidence, t$delta_fit, t$delta_penalty),
+                                  collapse = ", ")
+    if (nrow(flagged) && test_absent == "warn") {
+      warning("The pigments do not support these small group(s): ", describe(flagged),
+              ". They may be absent, or below what the inversion can resolve; their abundances are reported ",
+              "but are not reliable. test_absent = \"remove\" removes them; test_absent = \"off\" skips the test.",
+              call. = FALSE)
+    }
+    removed <- if (test_absent == "remove") flagged$class else character(0)
+    absent$removed <- absent$class %in% removed
     if (length(removed)) {
       prep$Fmat <- prep$Fmat[sel$keep, , drop = FALSE]
       if (!is.null(prior_centre) && !is.null(rownames(prior_centre)))
@@ -200,11 +222,9 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
         class_groups <- class_groups[lengths(class_groups) > 0L]
         if (!length(class_groups)) class_groups <- NULL
       }
-      message("Removed group(s) the pigments do not support (too small to detect, or absent): ",
-              paste(sprintf("%s (%.1f%% of Tchla, log evidence %+.1f)", absent$class[absent$removed],
-                            absent$mean_share[absent$removed],
-                            absent$delta_log_evidence[absent$removed]), collapse = ", "),
-              ". Set test_absent = FALSE to keep every group.")
+      message("Removed group(s) the pigments do not support (absent, or too small to resolve): ",
+              describe(flagged), ". Their abundances are 0 and their uncertainty NA. ",
+              "test_absent = \"warn\" keeps them.")
     }
   }
   S_chl <- prep$S_chl
@@ -253,9 +273,9 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
   if (verbose) message("\nCondition number = ", paste(round(condition), collapse = ", "), "\n")
 
   # Removed classes are kept as columns of zeros, in the original order.
-  pad <- function(x) {
+  pad <- function(x, fill = 0) {
     x <- as.data.frame(x)
-    for (g in setdiff(all_classes, names(x))) x[[g]] <- 0
+    for (g in setdiff(all_classes, names(x))) x[[g]] <- fill
     x <- x[, c(intersect(all_classes, names(x)), setdiff(names(x), all_classes)), drop = FALSE]
     rownames(x) <- rownames(prep$S)
     x
@@ -306,9 +326,9 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
       rownames(x) <- rownames(prep$S)
       x
     }
-    out[["Class abundances lower"]] <- pad(fit$uncertainty$lower)
-    out[["Class abundances upper"]] <- pad(fit$uncertainty$upper)
-    out[["Class abundances sd"]] <- pad(fit$uncertainty$sd)
+    out[["Class abundances lower"]] <- pad(fit$uncertainty$lower, NA_real_)
+    out[["Class abundances upper"]] <- pad(fit$uncertainty$upper, NA_real_)
+    out[["Class abundances sd"]] <- pad(fit$uncertainty$sd, NA_real_)
     if (!is.null(fit$uncertainty$groups)) {
       out[["Group abundances lower"]] <- frame(fit$uncertainty$groups$lower)
       out[["Group abundances upper"]] <- frame(fit$uncertainty$groups$upper)
@@ -329,7 +349,7 @@ simulated_annealing_new <- function(...) simulated_annealing(...)
 
 # Data preparation shared by simulated_annealing(), chemtax() and compare_models():
 # the same as simulated_annealing_old() (matrix checks, unit row sums).
-sa_new_prepare <- function(S, Fmat, do_matrix_checks, clusters) {
+sa_new_prepare <- function(S, Fmat, do_matrix_checks, clusters, detection_limit = 0) {
   if (is.data.frame(S)) S <- S[, !vapply(S, is.character, logical(1)), drop = FALSE]
   S <- as.matrix(S)
   if (is.null(clusters)) clusters <- rep(1L, nrow(S))
@@ -342,7 +362,17 @@ sa_new_prepare <- function(S, Fmat, do_matrix_checks, clusters) {
   dv <- which(tolower(colnames(S)) %in% dv_names)
   if (length(dv) == 1L) colnames(S)[dv] <- colnames(Fmat)[tolower(colnames(Fmat)) %in% dv_names][1]
   if (do_matrix_checks) {
-    checked <- Matrix_checks(S, Fmat)
+    # Marker pigments of a single class that are detected in any sample are
+    # never dropped by the 1% rule of Matrix_checks().
+    Fpos <- as.matrix(Fmat)[, intersect(colnames(Fmat), colnames(S)), drop = FALSE] > 0
+    own <- colnames(Fpos)[colSums(Fpos) == 1L & tolower(colnames(Fpos)) != "tchla"]
+    keep_pigments <- own[vapply(own, function(p) {
+      dl <- if (!is.null(names(detection_limit))) {
+        if (p %in% names(detection_limit)) detection_limit[[p]] else 0
+      } else detection_limit[1]
+      any(is.finite(S[, p]) & S[, p] > dl)
+    }, logical(1))]
+    checked <- Matrix_checks(S, Fmat, keep_pigments = keep_pigments)
     S <- as.matrix(checked$Snew)
     Fmat <- as.matrix(checked$Fnew)
   }

@@ -3,7 +3,8 @@
 suppressMessages(library(phytoclass))
 grp <- commandArgs(TRUE)[1]
 tr <- readRDS("truth_sp.rds"); F0 <- tr$F0; C00 <- tr$C0; Fpat <- (F0 > 0) * 1; cls <- colnames(C00)
-cfgs <- list(off = list(test_absent = FALSE), ev0 = list(absent_evidence = 0), ev5 = list(absent_evidence = 5), ev10 = list(absent_evidence = 10))
+cfgs <- list(off = list(test_absent = "off"), ev0 = list(test_absent = "remove", absent_evidence = 0),
+             ev5 = list(test_absent = "remove", absent_evidence = 5), ev10 = list(test_absent = "remove", absent_evidence = 10))
 res <- NULL
 for (lvl in c(0, 0.01, 0.05)) for (rep in 1:8) {
   C0 <- C00; C0[, grp] <- 0; C0[, grp] <- lvl / (1 - lvl) * rowSums(C0)

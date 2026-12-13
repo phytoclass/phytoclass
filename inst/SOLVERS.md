@@ -246,8 +246,19 @@ a little chlorophyll a. Pushing its marker ratio up would do the same job only
 where the group is absent: the ratio is shared by all samples, so it would also
 shrink the group where it is present (Syn at 5% of Tchla came out at 0.8% with
 its Zea prior at the maximum). Instead, `simulated_annealing()` tests each group
-under 2% of Tchla with the evidence of `compare_models()` and removes it when
-the model without it has at least 10 more log evidence.
+under 2% of Tchla with the evidence of `compare_models()` and flags it when
+the model without it has at least 10 more log evidence. By default
+(`test_absent = "warn"`) flagged groups are kept with a warning: they may be
+absent, or below what the inversion can resolve, and the test cannot tell
+which. `test_absent = "remove"` removes them (abundance 0, uncertainty NA).
+
+The evidence is mostly the complexity penalty. Removing a group saves
+n/2 log p (26.4 for `Sp`, 34.8 for `Sm`); the change in fit decides whether
+that is outweighed. On `Sp`, Syn: fit -4.4, penalty +26.4, net +22.0 (flagged).
+On `Sm`, Syn: fit -43.9, penalty +34.8, net -9.1 (kept). `absent_test` reports
+both parts. The penalty is an approximation (BIC-like, charging every sample)
+and its calibration needs more testing; this is why removal is not the
+default.
 
 A group with a marker pigment of its own (no other group has it, e.g.
 peridinin, alloxanthin) is never removed when that pigment is above

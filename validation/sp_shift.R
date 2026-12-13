@@ -1,8 +1,8 @@
 suppressMessages(library(phytoclass))
-base <- suppressWarnings(simulated_annealing(Sp, verbose = FALSE))
+base <- suppressWarnings(simulated_annealing(Sp, verbose = FALSE, test_absent = "off"))
 tl <- trade_limits(base); top <- tl$pairs[1, ]   # receiver Diatoms-2, donor Haptophytes
 keep <- rownames(base[["F matrix"]]) != "Pro"
-F0 <- base[["F matrix"]][keep, ]; F0 <- F0[, colSums(F0) > 0]; C0 <- as.matrix(base[["Class abundances"]])[, keep]; rec <- top$receiver; don <- top$donor
+F0 <- base[["F matrix"]][keep, ]; F0 <- F0[, colSums(F0) > 0]; C0 <- as.matrix(base[["Class abundances"]])[, rownames(F0)]; rec <- top$receiver; don <- top$donor
 grp <- list(DH = c(rec, don)); res <- NULL
 for (pos in c("low end", "fitted", "high end")) {
   a <- switch(pos, "low end" = top$max_shift, fitted = 0, "high end" = top$min_shift) * 0.98

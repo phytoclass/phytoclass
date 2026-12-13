@@ -8,6 +8,9 @@
 #'
 #' @param S   Sample data matrix – a matrix of pigment samples
 #' @param Fmat   Pigment to taxa matrix
+#' @param keep_pigments Optional pigment names never removed by the 1% rule
+#'   (used by \code{simulated_annealing()} for marker pigments detected in
+#'   any sample).
 #'
 #' @return Named list with new S and Fmat matrices
 #' @export
@@ -17,7 +20,7 @@
 #' Snew <- MC$Snew
 # 'Fnew <- MC$Fnew 
 #' 
-Matrix_checks <- function(S, Fmat) {
+Matrix_checks <- function(S, Fmat, keep_pigments = NULL) {
   
   f_mat_og <- Fmat
   Fmat[Fmat > 0] <- 1
@@ -48,8 +51,8 @@ Matrix_checks <- function(S, Fmat) {
   s_colsum <- colSums(s_mat != 0) # number of present pigments
   s_indx   <- which(s_colsum / s_nrow <= 0.01) # less than 1% have value for this pigments?
   s_indx   <- !(s_colsum / s_nrow <= 0.01) # less than 1% have value for this pigments?
-  keep_col <- colnames(s_mat)[!(s_colsum / s_nrow <= 0.01)] # pigments to keep
-  rare <- colnames(s_mat)[s_colsum / s_nrow <= 0.01]
+  keep_col <- colnames(s_mat)[!(s_colsum / s_nrow <= 0.01) | colnames(s_mat) %in% keep_pigments] # pigments to keep
+  rare <- setdiff(colnames(s_mat)[s_colsum / s_nrow <= 0.01], keep_pigments)
   if (length(rare))
     message("Removing pigments that occur in less than 1% of samples: ", paste(rare, collapse = ", "))
   s_mat    <- s_mat[,keep_col]

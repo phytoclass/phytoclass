@@ -336,7 +336,7 @@ def test_trade_limits_preserves_fit():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         pc.simulated_annealing(pc.load_Sp(), verbose=False, plot=False, niter=5,
-                               identifiability_threshold=np.inf)
+                               identifiability_threshold=np.inf, test_absent="off")
 
 
 def test_clusters_duplicates_correlation_prior_sd():
@@ -380,17 +380,45 @@ def test_sole_marker_not_widened():
 
 
 
-def test_absent_groups_removed_and_switch_off():
+def test_absent_groups_modes():
     Sp = pc.load_Sp()
-    r = pc.simulated_annealing(Sp, verbose=False, plot=False, niter=10, identifiability_threshold=np.inf)
-    t = r["absent_test"]
-    removed = set(t.loc[t["removed"], "class"])
+    with pytest.warns(UserWarning, match="do not support"):
+        w = pc.simulated_annealing(Sp, verbose=False, plot=False, niter=10, identifiability_threshold=np.inf)
+    t = w["absent_test"]
+    syn = t[t["class"] == "Syn"].iloc[0]
+    assert syn["favours_removal"] and not t["removed"].any() and "Syn" in w["F matrix"].index
+    tested = t.dropna(subset=["delta_log_evidence"])
+    assert np.allclose(tested["delta_log_evidence"], tested["delta_fit"] + tested["delta_penalty"])
+    r = pc.simulated_annealing(Sp, verbose=False, plot=False, niter=10, identifiability_threshold=np.inf,
+                               test_absent="remove", uncertainty=True, ndraws=50)
+    removed = set(r["absent_test"].loc[r["absent_test"]["removed"], "class"])
     assert "Syn" in removed and "Dinoflagellates-1" not in removed
-    assert (r["Class abundances"]["Syn"] == 0).all() and "Syn" not in r["F matrix"].index
-    off = pc.simulated_annealing(Sp, verbose=False, plot=False, niter=10, identifiability_threshold=np.inf,
-                                 test_absent=False)
-    assert "absent_test" not in off and "Syn" in off["F matrix"].index
-    assert list(off["Class abundances"].columns) == list(r["Class abundances"].columns)
+    assert (r["Class abundances"]["Syn"] == 0).all() and r["Class abundances sd"]["Syn"].isna().all()
+    assert "Syn" not in r["F matrix"].index
+    rt = pc.simulated_annealing(Sp, verbose=False, plot=False, niter=5, identifiability_threshold=np.inf, test_absent=True)
+    assert rt["absent_test"]["removed"].any()
+    for off in ("off", False):
+        o = pc.simulated_annealing(Sp, verbose=False, plot=False, niter=5, identifiability_threshold=np.inf, test_absent=off)
+        assert "absent_test" not in o and "Syn" in o["F matrix"].index
+        assert list(o["Class abundances"].columns) == list(r["Class abundances"].columns)
+
+
+def test_absent_regressions():
+    rng = np.random.default_rng(4)
+    Fr = pc.load_Fm().copy()
+    Fr[Fr > 0] = 1
+    Sr = pd.DataFrame(rng.uniform(0.5, 1, (30, len(Fr))) @ (Fr.to_numpy() * 0.3 + (Fr.columns == "Tchla") * 0.7 * Fr.to_numpy()),
+                      columns=Fr.columns)
+    r = pc.simulated_annealing(Sr, Fr, do_matrix_checks=False, verbose=False, plot=False, niter=5,
+                               test_absent="remove", identifiability_threshold=np.inf)
+    assert len(r["absent_test"]) == 0
+    big = pd.concat([pc.load_Sm()] * 4, ignore_index=True)
+    big["Per"] = 0.0
+    big.loc[6, "Per"] = 0.01
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        rb = pc.simulated_annealing(big, verbose=False, plot=False, niter=5, identifiability_threshold=np.inf)
+    assert "Dinoflagellates-1" in rb["F matrix"].index and "Per" in rb["F matrix"].columns
 
 
 def test_detected_unique_marker_keeps_group():
@@ -401,9 +429,9 @@ def test_detected_unique_marker_keeps_group():
     assert not row["removed"] and "Per detected in 1 of 29 samples (rare)" in row["note"]
     with pytest.warns(UserWarning, match="removed by the evidence test"):
         tr = pc.simulated_annealing(Sm, verbose=False, plot=False, niter=10, identifiability_threshold=np.inf,
-                                    rare_marker="test")["absent_test"]
+                                    rare_marker="test", test_absent="remove")["absent_test"]
     assert tr.loc[tr["class"] == "Dinoflagellates-1", "removed"].iloc[0]
     t2 = pc.simulated_annealing(Sm, verbose=False, plot=False, niter=10, identifiability_threshold=np.inf,
-                                detection_limit={"Per": 0.05})["absent_test"]
+                                detection_limit={"Per": 0.05}, test_absent="remove")["absent_test"]
     row2 = t2[t2["class"] == "Dinoflagellates-1"].iloc[0]
     assert row2["note"] == "tested" and row2["removed"]

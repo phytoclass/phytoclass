@@ -43,7 +43,7 @@ simulated_annealing(
   identifiability_threshold = 10,
   correlation = TRUE,
   prior_sd = NULL,
-  test_absent = TRUE,
+  test_absent = c("warn", "remove", "off"),
   absent_threshold = 0.02,
   absent_evidence = 10,
   detection_limit = 0,
@@ -167,20 +167,25 @@ between two classes with an identical fit (see \code{trade_limits()})
 spans a median of at least this many percent of Tchla, in any cluster.
 Inf turns the warning off.}
 
-\item{test_absent}{Test whether small classes are present at all (default
-TRUE). Classes whose mean share of Tchla in a quick fit is below
-\code{absent_threshold} are tested one at a time, smallest first, with the
-marginal-likelihood evidence of \code{compare_models()}; a class is removed
-when the model without it has at least \code{absent_evidence} (default 10)
-more log evidence. In simulations based on \code{Sp}, this removed absent
-dinoflagellates every time and never removed dinoflagellates at 1\\% of
-Tchla; a class at about 1\\% whose marker it shares with others (Syn with
-Zea, cryptophytes) can be removed, as the pigments cannot resolve it. Removed classes appear as columns of zeros in the abundances
-(not in \code{F matrix}), a message names them, and the tests are
-returned as \code{absent_test}. A class is never removed when a marker
-pigment of its own (no other class in \code{Fmat} has it, e.g. peridinin,
-alloxanthin, prasinoxanthin, 19'-hex) is above \code{detection_limit} in
-at least one sample, or when it carries DV chl a. FALSE keeps every class.}
+\item{test_absent}{Test whether small classes are supported by the data.
+Classes whose mean share of Tchla in a quick fit is below
+\code{absent_threshold} are tested in turn, smallest first, with the
+marginal-likelihood evidence of \code{compare_models()}; a class is
+flagged when the model without it has at least \code{absent_evidence} more
+log evidence. \code{absent_test} reports each test, split into the change
+in fit and the change in the complexity penalty
+(n/2 log p per class, where n is the number of samples and p of pigments;
+it dominates for small classes).
+\code{"warn"} (default) keeps flagged classes and warns that they may be
+absent or below what the inversion can resolve. \code{"remove"} removes
+them: their abundances are 0 and their lower, upper and sd NA, as the
+uncertainty of a removed class is not known. \code{"off"} skips the test.
+TRUE and FALSE are read as \code{"remove"} and \code{"off"}. A class is
+never flagged when a marker pigment of its own (no other class in
+\code{Fmat} has it, e.g. peridinin, alloxanthin, prasinoxanthin, 19'-hex)
+is above \code{detection_limit} in at least one sample, or when it carries
+DV chl a; such markers are also kept by \code{Matrix_checks()} even if
+they occur in 1\% of samples or fewer.}
 
 \item{absent_threshold, absent_evidence}{Controls for \code{test_absent}.}
 
@@ -191,7 +196,7 @@ value as detected, as values below detection are normally reported as 0.}
 
 \item{rare_marker, rare_marker_fraction}{A small class kept only because a
 marker of its own is detected in fewer than \code{rare_marker_fraction}
-(default 10\\%) of samples triggers a warning. \code{"keep"} (default) keeps
+(default 10\%) of samples triggers a warning. \code{"keep"} (default) keeps
 it; \code{"test"} lets the evidence test decide, and warns either way.}
 
 \item{...}{For \code{simulated_annealing_new()}: arguments passed to

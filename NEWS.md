@@ -1,3 +1,27 @@
+# phytoclass 3.0.0.9008 (development)
+
+* `test_absent` is now `"warn"` (default), `"remove"` or `"off"` (TRUE and FALSE
+  are read as `"remove"` and `"off"`). With `"warn"`, small groups the evidence
+  does not support are kept and flagged: they may be absent or below what the
+  inversion can resolve. A model-selection step should not silently decide
+  that a real population is absent; in `Sp`-based simulations, Syn at 1% of
+  Tchla was removed in 2 of 8 datasets.
+* `absent_test` splits each test into the change in fit (`delta_fit`) and the
+  complexity penalty saved (`delta_penalty`, n/2 log p per group). On `Sp`,
+  Syn's +22.0 is a fit change of -4.4 plus a penalty of +26.4: the decision is
+  driven by the penalty. `favours_removal` marks flagged groups; `removed` is
+  TRUE only with `"remove"`.
+* With `"remove"`, removed groups have abundance 0 and lower, upper and sd NA
+  (previously 0), as their uncertainty is not known.
+* Fixed: screening crashed when no group was under the threshold, and when
+  every ratio was fixed (no evidence; such groups are now reported as not
+  tested).
+* Fixed: `Matrix_checks()` removed a pigment found in 1% of samples or fewer
+  before the marker rule could keep its group (e.g. peridinin in 1 of 116
+  samples). Marker pigments of a single group detected in any sample are now
+  kept (`Matrix_checks(keep_pigments = )`).
+* Validation scripts updated for the new modes; new figure of the evidence split.
+
 # phytoclass 3.0.0.9007 (development)
 
 * A small group kept only because its own marker is detected in fewer than 10%

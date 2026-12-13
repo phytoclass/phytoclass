@@ -69,15 +69,17 @@ def compare_models(S, models, Fmat=None, user_defined_min_max=None, do_matrix_ch
 
 def screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, method, seed,
                          total_includes_dv, threshold, min_evidence, protect=()):
-    """Remove classes the data do not support (port of the R internal).
+    """Test small classes for support (port of the R internal).
 
-    Classes whose mean share of Tchla in a quick fit is below ``threshold`` are
-    tested one at a time, smallest first; a class is removed when the model
-    without it has at least ``min_evidence`` more log evidence (as in
-    ``compare_models()``). Returns the classes to keep and a table of tests.
+    Classes whose mean share of Tchla in a quick fit is below ``threshold``
+    are tested in turn, smallest first, as if earlier flagged classes were
+    removed; a class is flagged when the model without it has at least
+    ``min_evidence`` more log evidence (as in ``compare_models()``). Returns
+    the classes that would be kept and a table of tests.
     """
     S = prep["S_norm"]
     p, n = S.shape[1], len(S)
+    penalty = 0.5 * n * np.log(p)
 
     def fit_classes(classes, sigma2=None):
         centre = None if prior_centre is None else pd.DataFrame(prior_centre).loc[classes]
@@ -86,9 +88,6 @@ def screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, meth
                                   do_matrix_checks=False, method=method, weights=weights,
                                   anneal=False, seed=seed, total_includes_dv=total_includes_dv,
                                   sigma2=sigma2, widen_bounds=False)
-
-    def evidence(f, k):
-        return f["score"] - 0.5 * n * k * np.log(p)
 
     classes = list(prep["Fmat"].index)
     full = fit_classes(classes)
@@ -101,25 +100,33 @@ def screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, meth
     candidates = [c for c in small if c not in protect]
     order = kept + candidates
     table = pd.DataFrame({"class": order, "mean_share": [100 * share[c] for c in order],
-                          "delta_log_evidence": np.nan, "removed": False,
+                          "delta_log_evidence": [np.nan] * len(order), "delta_fit": [np.nan] * len(order),
+                          "delta_penalty": [np.nan] * len(order), "favours_removal": [False] * len(order),
+                          "removed": [False] * len(order),
                           "note": [protect[c] for c in kept] + ["tested"] * len(candidates)})
     if not candidates or len(classes) < 2:
         return classes, table
     sigma2 = full["sigma2"].to_numpy()
     current = classes
-    current_ev = evidence(fit_classes(current, sigma2), len(current))
+    current_fit = fit_classes(current, sigma2)
+    if not np.isfinite(current_fit["score"]):
+        table.loc[table["class"].isin(candidates), "note"] = "not tested: no evidence (every ratio fixed)"
+        return classes, table
     for c in candidates:
         i = order.index(c)
         trial = [x for x in current if x != c]
         if not trial:
             continue
-        ev = evidence(fit_classes(trial, sigma2), len(trial))
-        table.loc[i, "delta_log_evidence"] = ev - current_ev
-        if ev - current_ev >= min_evidence:
-            table.loc[i, "removed"] = True
-            current, current_ev = trial, ev
+        trial_fit = fit_classes(trial, sigma2)
+        if not np.isfinite(trial_fit["score"]):
+            table.loc[i, "note"] = "not tested: no evidence (every ratio fixed)"
+            continue
+        d_fit = trial_fit["score"] - current_fit["score"]
+        table.loc[i, ["delta_fit", "delta_penalty", "delta_log_evidence"]] = [d_fit, penalty, d_fit + penalty]
+        if d_fit + penalty >= min_evidence:
+            table.loc[i, "favours_removal"] = True
+            current, current_fit = trial, trial_fit
     return current, table
-
 
 
 def detected_unique_markers(S, Fmat, detection_limit=0.0, rare_fraction=0.1):

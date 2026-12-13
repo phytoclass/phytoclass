@@ -48,7 +48,7 @@ def numeric_columns(S):
     return S.loc[:, [c for c in S.columns if pd.api.types.is_numeric_dtype(S[c])]]
 
 
-def matrix_checks(S, Fmat):
+def matrix_checks(S, Fmat, keep_pigments=None):
     """Port of Matrix_checks(): drop unused pigments and unsupported classes.
 
     As in the R package from 3.0.0, major pigments are marked with a 2 in the F
@@ -64,7 +64,7 @@ def matrix_checks(S, Fmat):
     s = S[common]
     f = f[common]
     present = (s != 0).sum(axis=0) / len(s)
-    keep = list(present.index[present > 0.01])
+    keep = [c for c in present.index if present[c] > 0.01 or (keep_pigments and c in keep_pigments)]
     s = s[keep]
     f = f[keep]
     major = [(cls, pig) for cls in F_og.index for pig in F_og.columns if F_og.loc[cls, pig] == 2]
