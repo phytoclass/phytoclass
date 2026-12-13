@@ -76,9 +76,15 @@
 #'   Tchla; a class at about 1\% whose marker it shares with others (Syn with
 #'   Zea, cryptophytes) can be removed, as the pigments cannot resolve it. Removed classes appear as columns of zeros in the abundances
 #'   (not in \code{F matrix}), a message names them, and the tests are
-#'   returned as \code{absent_test}. A class carrying DV chl a is never tested.
-#'   FALSE keeps every class.
+#'   returned as \code{absent_test}. A class is never removed when a marker
+#'   pigment of its own (no other class in \code{Fmat} has it, e.g. peridinin,
+#'   alloxanthin, prasinoxanthin, 19'-hex) is above \code{detection_limit} in
+#'   at least one sample, or when it carries DV chl a. FALSE keeps every class.
 #' @param absent_threshold,absent_evidence Controls for \code{test_absent}.
+#' @param detection_limit Concentration above which a pigment counts as
+#'   detected, in the units of \code{S}: one number, or a named vector by
+#'   pigment (pigments not named use 0). The default 0 treats any reported
+#'   value as detected, as values below detection are normally reported as 0.
 #' @param seed Seed for reproducible results. An integer preserves the caller's
 #'   RNG state.
 #' @return A list with the elements of \code{simulated_annealing_old()}:
@@ -125,7 +131,7 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
                                     class_groups = NULL, identifiability_threshold = 10,
                                     correlation = TRUE, prior_sd = NULL,
                                     test_absent = TRUE, absent_threshold = 0.02,
-                                    absent_evidence = 10) {
+                                    absent_evidence = 10, detection_limit = 0) {
   method <- match.arg(method)
   if (!is.null(alt_pro_name)) {
     alt <- tolower(colnames(S)) %in% tolower(alt_pro_name)
@@ -149,7 +155,9 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
   if (isTRUE(test_absent) && nrow(prep$Fmat) > 1L) {
     dv_names <- c("dvchl", "dvchla", "dv_chla")
     dv_pig <- which(tolower(colnames(prep$Fmat)) %in% dv_names)
-    protect <- if (length(dv_pig)) rownames(prep$Fmat)[prep$Fmat[, dv_pig] > 0] else character(0)
+    dv_owner <- if (length(dv_pig)) rownames(prep$Fmat)[prep$Fmat[, dv_pig] > 0] else character(0)
+    protect <- detected_unique_markers(prep$S, prep$Fmat, detection_limit)
+    for (g in setdiff(dv_owner, names(protect))) protect[g] <- "kept: carries DV chl a"
     sel <- screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, method, seed,
                                 total_includes_dv, cores, absent_threshold, absent_evidence,
                                 protect = protect)

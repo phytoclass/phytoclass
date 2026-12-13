@@ -88,6 +88,7 @@ compare_models <- function(S, models, Fmat = NULL, user_defined_min_max = NULL,
 screen_absent_groups <- function(prep, weights, user_defined_min_max, prior_centre, method,
                                  seed, total_includes_dv, cores, threshold, min_evidence,
                                  protect = character(0)) {
+  # protect: classes never removed, named by class with the reason as value.
   S <- prep$S_norm
   p <- ncol(S)
   n <- nrow(S)
@@ -104,16 +105,24 @@ screen_absent_groups <- function(prep, weights, user_defined_min_max, prior_cent
   full <- fit_classes(classes)
   C <- as.matrix(full[["Class abundances"]])
   share <- colMeans(C / pmax(rowSums(C), .Machine$double.eps))
-  candidates <- setdiff(names(share)[share < threshold], protect)
-  candidates <- candidates[order(share[candidates])]
-  table <- data.frame(class = candidates, mean_share = 100 * share[candidates],
-                      delta_log_evidence = NA_real_, removed = FALSE, stringsAsFactors = FALSE)
-  if (!length(candidates) || length(classes) < 2L) return(list(keep = classes, table = table))
+  small <- names(share)[share < threshold]
+  small <- small[order(share[small])]
+  kept <- intersect(small, names(protect))
+  candidates <- setdiff(small, names(protect))
+  table <- data.frame(class = c(kept, candidates), mean_share = 100 * share[c(kept, candidates)],
+                      delta_log_evidence = NA_real_, removed = FALSE,
+                      note = c(unname(protect[kept]), rep("tested", length(candidates))),
+                      stringsAsFactors = FALSE)
+  if (!length(candidates) || length(classes) < 2L) {
+    rownames(table) <- NULL
+    return(list(keep = classes, table = table))
+  }
   sigma2 <- full$sigma2
   current <- classes
   current_ev <- evidence(fit_classes(current, sigma2), length(current))
-  for (i in seq_along(candidates)) {
-    trial <- setdiff(current, candidates[i])
+  for (cand in candidates) {
+    i <- which(table$class == cand)
+    trial <- setdiff(current, cand)
     if (!length(trial)) next
     ev <- evidence(fit_classes(trial, sigma2), length(trial))
     table$delta_log_evidence[i] <- ev - current_ev
@@ -125,4 +134,26 @@ screen_absent_groups <- function(prep, weights, user_defined_min_max, prior_cent
   }
   rownames(table) <- NULL
   list(keep = current, table = table)
+}
+
+# Classes with a marker pigment of their own (no other class in Fmat has it)
+# measured above the detection limit in at least one sample, named by class,
+# with the reason as value.
+detected_unique_markers <- function(S, Fmat, detection_limit = 0) {
+  pigments <- setdiff(colnames(Fmat), c("Tchla", "tchla"))
+  out <- character(0)
+  for (p in pigments) {
+    owners <- rownames(Fmat)[Fmat[, p] > 0]
+    if (length(owners) != 1L || !(p %in% colnames(S))) next
+    dl <- if (!is.null(names(detection_limit))) {
+      if (p %in% names(detection_limit)) detection_limit[[p]] else 0
+    } else detection_limit[1]
+    x <- S[, p]
+    n_det <- sum(is.finite(x) & x > dl)
+    if (n_det > 0L) {
+      reason <- sprintf("kept: %s detected in %d sample(s)", p, n_det)
+      out[owners] <- if (owners %in% names(out)) paste(out[owners], reason, sep = "; ") else reason
+    }
+  }
+  out
 }

@@ -345,3 +345,13 @@ stopifnot(is.null(ab0$absent_test), "Syn" %in% rownames(ab0[["F matrix"]]),
           identical(names(ab0[["Class abundances"]]), names(ab[["Class abundances"]])))
 msg <- tryCatch(suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 5)), message = function(m) conditionMessage(m))
 stopifnot(is.character(msg), grepl("test_absent = FALSE", msg))
+
+# A class whose own marker pigment is detected is never removed; a detection
+# limit above the measured values lets it be tested again.
+sm_t <- suppressMessages(suppressWarnings(simulated_annealing(Sm, verbose = FALSE, niter = 10)))$absent_test
+stopifnot(!sm_t$removed[sm_t$class == "Dinoflagellates-1"], grepl("Per detected", sm_t$note[sm_t$class == "Dinoflagellates-1"]))
+sp_t <- ab$absent_test
+stopifnot(!sp_t$removed[sp_t$class == "Cryptophytes"], grepl("Allo detected", sp_t$note[sp_t$class == "Cryptophytes"]))
+sm_dl <- suppressMessages(suppressWarnings(simulated_annealing(Sm, verbose = FALSE, niter = 10,
+                                                               detection_limit = c(Per = 0.05))))$absent_test
+stopifnot(sm_dl$note[sm_dl$class == "Dinoflagellates-1"] == "tested", sm_dl$removed[sm_dl$class == "Dinoflagellates-1"])

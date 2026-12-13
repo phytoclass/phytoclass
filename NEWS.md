@@ -1,4 +1,4 @@
-# phytoclass 3.0.0.9005 (development)
+# phytoclass 3.0.0.9006 (development)
 
 * `simulated_annealing()` now tests whether small groups are present at all
   (`test_absent = TRUE`, the default). Groups averaging under 2% of Tchla in a
@@ -8,10 +8,17 @@
   (`absent_evidence`). Removed groups are columns of zeros in the abundances,
   are named in a message, and the tests are returned as `absent_test`.
   `test_absent = FALSE` keeps every group. Python: the same arguments.
-* On `Sm`, dinoflagellates (0.2% of Tchla) are removed. On `Sp`, Syn (0.5%)
-  and cryptophytes (1.0%) are removed, and dinoflagellates (2.0%, with
-  peridinin clearly present) are kept.
-* In `Sp`-based simulations, absent dinoflagellates were removed in 8 of 8
+* A group is never removed when a marker pigment of its own (no other group in
+  the ratio matrix has it: peridinin, alloxanthin, prasinoxanthin, 19'-hex) is
+  above `detection_limit` in at least one sample (default 0, as values below
+  detection are normally reported as 0; one number or a named vector by
+  pigment). `absent_test$note` says why each small group was kept or tested.
+* On `Sm`, dinoflagellates (peridinin in 1 of 29 samples) are kept and nothing
+  is removed. On `Sp`, cryptophytes (alloxanthin) and dinoflagellates
+  (peridinin) are kept and Syn (0.5% of Tchla; zeaxanthin is shared) is
+  removed.
+* The evidence test alone (without the marker rule), in `Sp`-based
+  simulations: absent dinoflagellates were removed in 8 of 8
   datasets and dinoflagellates at 1% of Tchla in 0 of 8. Absent Syn was
   removed in 5 of 8 and Syn at 1% in 2 of 8; Zea is shared with other groups,
   so Syn below about 1% cannot be resolved. The mean error over all groups

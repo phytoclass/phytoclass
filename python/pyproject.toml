@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phytoclass"
-version = "3.0.0.9005"
+version = "3.0.0.9006"
 description = "Phytoplankton class abundances from HPLC pigments (variable projection with a data-calibrated prior)"
 readme = "README.md"
 requires-python = ">=3.9"

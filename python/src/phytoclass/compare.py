@@ -95,15 +95,21 @@ def screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, meth
     C = full["Class abundances"].to_numpy(dtype=float)
     share = pd.Series((C / np.maximum(C.sum(axis=1, keepdims=True), np.finfo(float).eps)).mean(axis=0),
                       index=full["Class abundances"].columns)
-    candidates = [c for c in share.sort_values(kind="stable").index if share[c] < threshold and c not in protect]
-    table = pd.DataFrame({"class": candidates, "mean_share": [100 * share[c] for c in candidates],
-                          "delta_log_evidence": np.nan, "removed": False})
+    protect = dict(protect) if isinstance(protect, dict) else {c: "kept" for c in protect}
+    small = [c for c in share.sort_values(kind="stable").index if share[c] < threshold]
+    kept = [c for c in small if c in protect]
+    candidates = [c for c in small if c not in protect]
+    order = kept + candidates
+    table = pd.DataFrame({"class": order, "mean_share": [100 * share[c] for c in order],
+                          "delta_log_evidence": np.nan, "removed": False,
+                          "note": [protect[c] for c in kept] + ["tested"] * len(candidates)})
     if not candidates or len(classes) < 2:
         return classes, table
     sigma2 = full["sigma2"].to_numpy()
     current = classes
     current_ev = evidence(fit_classes(current, sigma2), len(current))
-    for i, c in enumerate(candidates):
+    for c in candidates:
+        i = order.index(c)
         trial = [x for x in current if x != c]
         if not trial:
             continue
@@ -113,3 +119,23 @@ def screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, meth
             table.loc[i, "removed"] = True
             current, current_ev = trial, ev
     return current, table
+
+
+
+def detected_unique_markers(S, Fmat, detection_limit=0.0):
+    """Classes with a marker pigment of their own (no other class in Fmat has
+    it) above the detection limit in at least one sample, mapped to the reason."""
+    out = {}
+    for p in Fmat.columns:
+        if p.lower() == "tchla" or p not in S.columns:
+            continue
+        owners = list(Fmat.index[Fmat[p] > 0])
+        if len(owners) != 1:
+            continue
+        dl = detection_limit.get(p, 0.0) if isinstance(detection_limit, dict) else float(detection_limit)
+        x = pd.to_numeric(S[p], errors="coerce").to_numpy(dtype=float)
+        n_det = int(np.sum(np.isfinite(x) & (x > dl)))
+        if n_det:
+            reason = f"kept: {p} detected in {n_det} sample(s)"
+            out[owners[0]] = f"{out[owners[0]]}; {reason}" if owners[0] in out else reason
+    return out

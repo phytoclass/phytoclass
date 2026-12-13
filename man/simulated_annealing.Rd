@@ -45,7 +45,8 @@ simulated_annealing(
   prior_sd = NULL,
   test_absent = TRUE,
   absent_threshold = 0.02,
-  absent_evidence = 10
+  absent_evidence = 10,
+  detection_limit = 0
 )
 
 simulated_annealing_new(...)
@@ -174,10 +175,17 @@ dinoflagellates every time and never removed dinoflagellates at 1\\% of
 Tchla; a class at about 1\\% whose marker it shares with others (Syn with
 Zea, cryptophytes) can be removed, as the pigments cannot resolve it. Removed classes appear as columns of zeros in the abundances
 (not in \code{F matrix}), a message names them, and the tests are
-returned as \code{absent_test}. A class carrying DV chl a is never tested.
-FALSE keeps every class.}
+returned as \code{absent_test}. A class is never removed when a marker
+pigment of its own (no other class in \code{Fmat} has it, e.g. peridinin,
+alloxanthin, prasinoxanthin, 19'-hex) is above \code{detection_limit} in
+at least one sample, or when it carries DV chl a. FALSE keeps every class.}
 
 \item{absent_threshold, absent_evidence}{Controls for \code{test_absent}.}
+
+\item{detection_limit}{Concentration above which a pigment counts as
+detected, in the units of \code{S}: one number, or a named vector by
+pigment (pigments not named use 0). The default 0 treats any reported
+value as detected, as values below detection are normally reported as 0.}
 
 \item{...}{For \code{simulated_annealing_new()}: arguments passed to
 \code{simulated_annealing()}.}

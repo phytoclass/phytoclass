@@ -249,6 +249,14 @@ its Zea prior at the maximum). Instead, `simulated_annealing()` tests each group
 under 2% of Tchla with the evidence of `compare_models()` and removes it when
 the model without it has at least 10 more log evidence.
 
+A group with a marker pigment of its own (no other group has it, e.g.
+peridinin, alloxanthin) is never removed when that pigment is above
+`detection_limit` in any sample; the evidence charges a group for an abundance
+in every sample, so a group seen in one sample (peridinin in 1 of 29 `Sm`
+samples) would otherwise lose. The table below is the evidence test alone,
+before that rule (with simulated detection-limit noise, peridinin is above 0 in
+every dataset, so the rule would keep dinoflagellates in all of them).
+
 Removal in 8 `Sp`-based datasets per case (5% relative plus detection-limit
 noise), and mean error over all groups (points of Tchla) with the test off and
 on (threshold 10):

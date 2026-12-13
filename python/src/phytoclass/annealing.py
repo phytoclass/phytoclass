@@ -24,7 +24,8 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                             verbose=True, seed=1, total_includes_dv=True, plot=True,
                             curvature="gauss_newton", class_groups=None,
                             identifiability_threshold=10.0, correlation=True, prior_sd=None,
-                            test_absent=True, absent_threshold=0.02, absent_evidence=10.0):
+                            test_absent=True, absent_threshold=0.02, absent_evidence=10.0,
+                            detection_limit=0.0):
     """Drop-in alternative to phytoclass simulated_annealing().
 
     Port of the R function ``simulated_annealing_new()``. Samples are normalised
@@ -67,7 +68,10 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
     class when the model without it has at least ``absent_evidence`` more log
     evidence (as in ``compare_models()``). Removed classes are zero columns in
     the abundances, are named in a message, and the tests are returned as
-    ``absent_test``. A class carrying DV chl a is never tested.
+    ``absent_test``. A class is never removed when a marker pigment of its own
+    (no other class in ``Fmat`` has it, e.g. peridinin, alloxanthin) is above
+    ``detection_limit`` (a number, or a dict by pigment; default 0) in at
+    least one sample, or when it carries DV chl a.
     ``test_absent=False`` keeps every class.
     """
     if weighting not in ("bounded", "estimate"):
@@ -83,9 +87,11 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
     absent = None
     all_classes = list(prep["Fmat"].index)
     if test_absent and len(all_classes) > 1:
-        from .compare import screen_absent_groups
+        from .compare import detected_unique_markers, screen_absent_groups
         dv_cols = [c for c in prep["Fmat"].columns if c.lower() in DV_NAMES]
-        protect = list(prep["Fmat"].index[prep["Fmat"][dv_cols[0]] > 0]) if dv_cols else []
+        protect = detected_unique_markers(prep["S"], prep["Fmat"], detection_limit)
+        for g in (list(prep["Fmat"].index[prep["Fmat"][dv_cols[0]] > 0]) if dv_cols else []):
+            protect.setdefault(g, "kept: carries DV chl a")
         keep, absent = screen_absent_groups(prep, weights, user_defined_min_max, prior_centre, method,
                                             seed, total_includes_dv, absent_threshold, absent_evidence,
                                             protect)

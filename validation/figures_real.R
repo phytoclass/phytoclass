@@ -12,7 +12,7 @@ comp <- do.call(rbind, lapply(names(out), function(d) { A <- out[[d]][["Class ab
 comp$class <- factor(comp$class, names(pal))
 p1 <- ggplot(comp, aes(sample, frac, fill = class)) + geom_col(width = 0.85, colour = "white", linewidth = 0.25) + facet_wrap(~ data, scales = "free_x") +
   scale_fill_manual(values = pal, name = NULL) + labs(x = "Sample", y = "% of Tchla", title = "Group composition of the example datasets",
-  subtitle = "simulated_annealing() 3.0.0.9005, default settings (absent groups removed)") + th + guides(fill = guide_legend(nrow = 2))
+  subtitle = "simulated_annealing() 3.0.0.9006, default settings") + th + guides(fill = guide_legend(nrow = 2))
 ggsave("figures/fig_real1_composition.png", p1, width = 10, height = 5.2, dpi = 160, bg = "white")
 # R2 Sp diatoms and haptophytes: estimate +-1 sd, feasible range, and sum
 r <- out$Sp; A <- as.matrix(r[["Class abundances"]]); tot <- rowSums(A); n <- nrow(A)

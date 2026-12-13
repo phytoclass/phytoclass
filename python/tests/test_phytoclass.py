@@ -391,3 +391,14 @@ def test_absent_groups_removed_and_switch_off():
                                  test_absent=False)
     assert "absent_test" not in off and "Syn" in off["F matrix"].index
     assert list(off["Class abundances"].columns) == list(r["Class abundances"].columns)
+
+
+def test_detected_unique_marker_keeps_group():
+    Sm = pc.load_Sm()
+    t = pc.simulated_annealing(Sm, verbose=False, plot=False, niter=10, identifiability_threshold=np.inf)["absent_test"]
+    row = t[t["class"] == "Dinoflagellates-1"].iloc[0]
+    assert not row["removed"] and "Per detected" in row["note"]
+    t2 = pc.simulated_annealing(Sm, verbose=False, plot=False, niter=10, identifiability_threshold=np.inf,
+                                detection_limit={"Per": 0.05})["absent_test"]
+    row2 = t2[t2["class"] == "Dinoflagellates-1"].iloc[0]
+    assert row2["note"] == "tested" and row2["removed"]
