@@ -134,7 +134,7 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
                        widen_sole_markers=False,
                        anneal_shifts=None, anneal_subsample=300, sigma2=None,
                        curvature="gauss_newton", class_groups=None, correlation=True,
-                       prior_sd=None, noise_sd=None, _chl_rel_sd=None, _transform=None):
+                       prior_sd=None, noise_sd=None, _transform=None):
     """Variable projection with an annealed, data-calibrated prior on log ratios.
 
     Port of the R function ``fit_pigments_prior()``. See its documentation for
@@ -330,7 +330,7 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
         out["measurement_share"] = out["measurement_var"] / out["residual_var"]
         return out
 
-    transform = _transform if _transform is not None else (lambda C, rows: C)
+    transform = _transform if _transform is not None else (lambda C, rows, z=None: C)
     q = [(1 - level) / 2, 0.5, (1 + level) / 2]
     groups_idx = _class_group_index(class_groups, list(Fdf.index))
 
@@ -357,21 +357,25 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
             X = np.empty((len(rows), k, nd))
             X0 = np.empty_like(X) if abundance_noise else None
             G = np.empty((len(rows), ng, nd)) if ng else None
-            # Noise sd of every weighted value (pigments by samples).
-            e_sd = (np.full((len(w), len(rows)), np.sqrt(tau2)) if noise_sd is None
-                    else np.sqrt((noise_sd[rows] * w).T ** 2 + tau2))
-            chl_sd = None if _chl_rel_sd is None else np.asarray(_chl_rel_sd)[rows]
+            # Known measurement sd of every weighted value (pigments by samples);
+            # misfit beyond it is model error with variance tau2.
+            meas_sd = None if noise_sd is None else (noise_sd[rows] * w).T
             for d in range(nd):
                 F = build(theta[d])
                 _, _, C = sub_problem.evaluate(F, collect=True)
                 if abundance_noise:
                     X0[:, :, d] = transform(C, rows)
                     design = (F * w).T
-                    y = design @ C.T + e_sd * urng.standard_normal((design.shape[0], len(rows)))
+                    shape = (design.shape[0], len(rows))
+                    y = design @ C.T + np.sqrt(tau2) * urng.standard_normal(shape)
+                    if meas_sd is not None:
+                        # One measurement error per value and draw, used both here
+                        # and when scaling to the measured Tchla and DV chl a.
+                        Z = urng.standard_normal(shape)
+                        y = y + meas_sd * Z
                     C = sub_problem.solve(F, y).T
-                Ct = transform(C, rows)
-                if chl_sd is not None and abundance_noise:
-                    Ct = Ct * np.maximum(1 + chl_sd * urng.standard_normal(len(rows)), 0)[:, None]
+                Ct = (transform(C, rows, Z.T) if abundance_noise and meas_sd is not None
+                      else transform(C, rows))
                 X[:, :, d] = Ct
                 if ng:
                     G[:, :, d] = np.stack([Ct[:, g].sum(axis=1) for g in groups_idx.values()], axis=1)

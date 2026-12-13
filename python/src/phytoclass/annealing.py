@@ -170,15 +170,13 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
             if c not in df.columns:
                 df[c] = fill
         return df[[c for c in all_classes if c in df.columns] + [c for c in df.columns if c not in all_classes]]
-    noise_sd = chl_rel_sd = None
+    noise_sd = abs_sd = None
     if pigment_sd is not None:
         if not uncertainty or not abundance_noise:
             warnings.warn("pigment_sd is used only with uncertainty=True and abundance_noise=True.", stacklevel=2)
         abs_sd = pigment_sd_matrix(pigment_sd, prep["S"])
         noise_sd = abs_sd / prep["S"].to_numpy(dtype=float).sum(axis=1, keepdims=True)
-        chl = prep["S_chl"]
-        chl_rel_sd = np.where(chl > 0, abs_sd[:, prep["reference"]] / np.where(chl > 0, chl, 1), 0.0)
-    rescale = _rescaler(prep, total_includes_dv)
+    rescale = _rescaler(prep, total_includes_dv, abs_sd)
     fit = fit_pigments_prior(prep["S_norm"], prep["Fmat"], user_defined_min_max,
                              clusters=prep["clusters"], prior_centre=prior_centre,
                              do_matrix_checks=False, method=method, weights=weights,
@@ -191,7 +189,7 @@ def simulated_annealing_new(S, Fmat=None, user_defined_min_max=None, do_matrix_c
                              widen_factor=widen_factor, widen_threshold=widen_threshold,
                              anneal_subsample=anneal_subsample, curvature=curvature,
                              class_groups=class_groups, correlation=correlation,
-                             prior_sd=prior_sd, noise_sd=noise_sd, _chl_rel_sd=chl_rel_sd,
+                             prior_sd=prior_sd, noise_sd=noise_sd,
                              _transform=rescale)
     S_norm, clusters = prep["S_norm"], prep["clusters"]
     F_per = fit["F matrix"] if isinstance(fit["F matrix"], dict) else {None: fit["F matrix"]}
@@ -330,17 +328,27 @@ def estimate_weights(prep, user_defined_min_max, prior_centre, method, cap, nu, 
     return w
 
 
-def _rescaler(prep, total_includes_dv):
+def _rescaler(prep, total_includes_dv, abs_sd=None):
+    """Scale class Chl a to measured chlorophyll; a class carrying DV chl a is set
+    to the measured DV chl a. In an uncertainty draw, z holds that draw's standard
+    normal measurement errors (samples by pigments), so Tchla and DV chl a are
+    perturbed by the same errors used in the draw's fit (needs abs_sd)."""
     S, S_chl, Fmat = prep["S"], prep["S_chl"], prep["Fmat"]
+    ref = prep["reference"]
     dv_cols = [i for i, c in enumerate(S.columns) if c.lower() in DV_NAMES]
     dv_class = np.flatnonzero(Fmat.iloc[:, dv_cols[0]].to_numpy() > 0) if len(dv_cols) == 1 else []
     dv_values = S.iloc[:, dv_cols[0]].to_numpy(dtype=float) if len(dv_cols) == 1 else None
 
-    def rescale(C, rows):
+    def rescale(C, rows, z=None):
         C = np.array(C, dtype=float, copy=True)
+        chl = np.asarray(S_chl[rows], dtype=float)
+        if z is not None:
+            chl = np.maximum(chl + abs_sd[rows, ref] * z[:, ref], 0)
         if len(dv_class):
             dv = dv_values[rows]
-            target = np.maximum(S_chl[rows] - dv, 0) if total_includes_dv else S_chl[rows]
+            if z is not None:
+                dv = np.maximum(dv + abs_sd[rows, dv_cols[0]] * z[:, dv_cols[0]], 0)
+            target = np.maximum(chl - dv, 0) if total_includes_dv else chl
             others = np.setdiff1d(np.arange(C.shape[1]), dv_class)
             total = C[:, others].sum(axis=1)
             total[total == 0] = 1
@@ -349,7 +357,7 @@ def _rescaler(prep, total_includes_dv):
             return C
         total = C.sum(axis=1)
         total[total == 0] = 1
-        return C / total[:, None] * S_chl[rows][:, None]
+        return C / total[:, None] * chl[:, None]
     return rescale
 
 

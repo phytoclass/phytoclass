@@ -436,3 +436,12 @@ p1 <- suppressMessages(suppressWarnings(simulated_annealing(Sm, verbose = FALSE,
 p2 <- suppressMessages(suppressWarnings(simulated_annealing(Sm, verbose = FALSE, niter = 5, uncertainty = TRUE, ndraws = 50, pigment_sd = c(Fuco = 0.1))))
 stopifnot(p1$uncertainty$noise$measurement_share > 0, p2$uncertainty$noise$measurement_var < p1$uncertainty$noise$measurement_var * 50)
 stopifnot(inherits(try(simulated_annealing(Sm, verbose = FALSE, niter = 5, uncertainty = TRUE, pigment_sd = matrix(0.1, 2, 2)), silent = TRUE), "try-error"))
+# DV chl a and Tchla uncertainty reach Prochlorococcus through the same draw.
+pro_sd <- function(ps) {
+  r <- suppressMessages(suppressWarnings(simulated_annealing(Sp, verbose = FALSE, niter = 5, uncertainty = TRUE,
+                                                             ndraws = 200, pigment_sd = ps, seed = 1)))
+  pro <- grep("^Pro", colnames(r[["Class abundances"]]), value = TRUE)
+  median(r[["Class abundances sd"]][, pro] / r[["Class abundances"]][, pro], na.rm = TRUE)
+}
+stopifnot(abs(pro_sd(c(Dvchla = 0.2)) - 0.2) < 0.04, pro_sd(c(Tchla = 0.2)) < 1e-8,
+          abs(pro_sd(c(Dvchla = 0.2, Tchla = 0.05)) - 0.2) < 0.04)

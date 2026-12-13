@@ -115,10 +115,11 @@
 #'   any misfit beyond them (model error, estimated from the residuals), instead
 #'   of one residual variance for all values. \code{simulated_annealing()}
 #'   builds it from \code{pigment_sd}.
-#' @param .chl_rel_sd Internal: relative uncertainty of Tchla per sample.
-#' @param .transform Internal: function(C, rows) applied to each draw's
-#'   abundances before the intervals are summarised. Used by
-#'   \code{simulated_annealing()} to scale abundances to Tchla; leave NULL.
+#' @param .transform Internal: function(C, rows, z) applied to each draw's
+#'   abundances before the intervals are summarised, where \code{z} holds the
+#'   standard normal measurement errors of that draw (samples by pigments, or
+#'   NULL). Used by \code{simulated_annealing()} to scale abundances to the
+#'   same perturbed Tchla and DV chl a used in the draw; leave NULL.
 #' @return A list with \code{F matrix} (a matrix, or a list per cluster),
 #'   \code{F interval} (posterior lower, upper and sd of each ratio; by default
 #'   the range of one standard deviation either side),
@@ -155,7 +156,7 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
                                anneal_subsample = 300L, cores = 1L, sigma2 = NULL,
                                curvature = c("gauss_newton", "hessian"), class_groups = NULL,
                                correlation = TRUE, prior_sd = NULL, noise_sd = NULL,
-                               .chl_rel_sd = NULL, .transform = NULL) {
+                               .transform = NULL) {
   check <- do_matrix_checks
   method <- match.arg(method)
   uncertainty_method <- match.arg(uncertainty_method)
@@ -265,7 +266,7 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
   })
 
   k <- nrow(Fmat)
-  transform <- if (is.null(.transform)) function(C, rows) C else .transform
+  transform <- if (is.null(.transform)) function(C, rows, z = NULL) C else .transform
   probs <- c((1 - level) / 2, 0.5, (1 + level) / 2)
   groups_idx <- class_group_index(class_groups, rownames(Fmat))
   if (!is.null(noise_sd)) {
@@ -294,10 +295,10 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
       ev <- if (length(starts) == 1L) u$eval
             else pigment_evaluator(S[rows, , drop = FALSE], weights, method, chunk_size)
       obs_w <- t(sweep(S[rows, , drop = FALSE], 2L, weights, "*"))
-      # Noise sd of every weighted value (pigments by samples).
-      e_sd <- if (is.null(noise_sd)) matrix(sqrt(tau2), nrow(obs_w), ncol(obs_w))
-              else sqrt(t(sweep(noise_sd[rows, , drop = FALSE], 2L, weights, "*"))^2 + tau2)
-      chl_sd <- if (is.null(.chl_rel_sd)) NULL else .chl_rel_sd[rows]
+      # Known measurement sd of every weighted value (pigments by samples);
+      # misfit beyond it is model error with variance tau2.
+      meas_sd <- if (is.null(noise_sd)) NULL
+                 else t(sweep(noise_sd[rows, , drop = FALSE], 2L, weights, "*"))
       X <- matrix(NA_real_, nr * k, nd)
       X0 <- if (abundance_noise) X else NULL
       G <- if (length(groups_idx)) matrix(NA_real_, nr * length(groups_idx), nd) else NULL
@@ -309,12 +310,16 @@ fit_pigments_prior <- function(S, Fmat = phytoclass::Fm, user_defined_min_max = 
           # Parametric bootstrap of each sample given this ratio matrix:
           # refit the abundances to the fitted pigments plus residual noise.
           design <- t(sweep(F, 2L, weights, "*"))
-          y <- design %*% t(C) + e_sd * matrix(stats::rnorm(length(obs_w)), nrow(obs_w))
+          y <- design %*% t(C) + sqrt(tau2) * matrix(stats::rnorm(length(obs_w)), nrow(obs_w))
+          if (!is.null(meas_sd)) {
+            # One measurement error per value and draw, used both here and
+            # when the abundances are scaled to the measured Tchla and DV chl a.
+            Z <- matrix(stats::rnorm(length(obs_w)), nrow(obs_w))
+            y <- y + meas_sd * Z
+          }
           C <- t(pigment_coefficients(design, crossprod(design), y))
         }
-        Ct <- transform(C, rows)
-        # Uncertainty of the measured Tchla that the abundances are scaled to.
-        if (!is.null(chl_sd) && abundance_noise) Ct <- Ct * pmax(1 + chl_sd * stats::rnorm(nr), 0)
+        Ct <- if (abundance_noise && !is.null(meas_sd)) transform(C, rows, t(Z)) else transform(C, rows)
         X[, d] <- as.vector(Ct)
         if (!is.null(G))
           G[, d] <- vapply(groups_idx, function(g) rowSums(Ct[, g, drop = FALSE]), numeric(nr))

@@ -240,25 +240,29 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
   }
   # Known measurement uncertainty of the pigments, in the units of the
   # normalised data used for fitting, and the relative uncertainty of Tchla.
-  noise_sd <- chl_rel_sd <- NULL
+  noise_sd <- abs_sd <- NULL
   if (!is.null(pigment_sd)) {
     if (!uncertainty || !abundance_noise)
       warning("pigment_sd is used only with uncertainty = TRUE and abundance_noise = TRUE.", call. = FALSE)
     abs_sd <- pigment_sd_matrix(pigment_sd, prep$S)
     noise_sd <- abs_sd / rowSums(as.matrix(prep$S))
-    chl <- prep$S_chl
-    chl_rel_sd <- ifelse(chl > 0, abs_sd[, prep$reference] / chl, 0)
   }
   S_chl <- prep$S_chl
   # Class Chl a is scaled to measured chlorophyll. A class carrying DV chl a
   # (Prochlorococcus) is set to the measured DV chl a, as in
   # simulated_annealing_old(), and the other classes share the remaining Tchla.
+  # In an uncertainty draw with known pigment uncertainty, z holds that draw's
+  # standard normal measurement errors (samples by pigments): Tchla and DV
+  # chl a are perturbed by the same errors that were used in the draw's fit.
   dv_col <- which(tolower(colnames(prep$S)) %in% c("dvchl", "dvchla", "dv_chla"))
   dv_class <- if (length(dv_col) == 1L) which(prep$Fmat[, dv_col] > 0) else integer(0)
-  rescale <- function(C, rows) {
+  rescale <- function(C, rows, z = NULL) {
+    chl <- S_chl[rows]
+    if (!is.null(z)) chl <- pmax(chl + abs_sd[rows, prep$reference] * z[, prep$reference], 0)
     if (length(dv_class)) {
       dv <- prep$S[rows, dv_col]
-      target <- if (total_includes_dv) pmax(S_chl[rows] - dv, 0) else S_chl[rows]
+      if (!is.null(z)) dv <- pmax(dv + abs_sd[rows, dv_col] * z[, dv_col], 0)
+      target <- if (total_includes_dv) pmax(chl - dv, 0) else chl
       others <- C[, -dv_class, drop = FALSE]
       total <- rowSums(others)
       total[total == 0] <- 1
@@ -268,7 +272,7 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
     }
     total <- rowSums(C)
     total[total == 0] <- 1
-    C / total * S_chl[rows]
+    C / total * chl
   }
   fit <- fit_pigments_prior(prep$S_norm, prep$Fmat, user_defined_min_max,
                             clusters = prep$clusters, prior_centre = prior_centre,
@@ -283,7 +287,7 @@ simulated_annealing <- function(S, Fmat = NULL, user_defined_min_max = NULL,
                             widen_factor = widen_factor, widen_threshold = widen_threshold,
                             anneal_subsample = anneal_subsample, curvature = curvature,
                             class_groups = class_groups, correlation = correlation,
-                            prior_sd = prior_sd, noise_sd = noise_sd, .chl_rel_sd = chl_rel_sd,
+                            prior_sd = prior_sd, noise_sd = noise_sd,
                             .transform = rescale)
 
   per_cluster <- if (is.list(fit[["F matrix"]])) fit[["F matrix"]] else list(fit[["F matrix"]])

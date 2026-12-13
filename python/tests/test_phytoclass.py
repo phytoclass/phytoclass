@@ -467,3 +467,20 @@ def test_prior_sd_equivalence_and_pigment_sd():
         assert nz["measurement_share"].iloc[0] > 0 and nz["model_error_var"].iloc[0] >= 0
         rs = r["Class abundances sd"].to_numpy() / r["Class abundances"].sum(axis=1).to_numpy()[:, None]
         assert np.median(rs[rel == 0.2]) > np.median(rs[rel == 0.02])
+
+
+def test_dv_chla_uncertainty_reaches_prochlorococcus():
+    Sp = pc.load_Sp()
+
+    def pro_sd(ps):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            r = pc.simulated_annealing(Sp, verbose=False, plot=False, niter=5, uncertainty=True,
+                                       ndraws=200, pigment_sd=ps, seed=1)
+        C = r["Class abundances"]
+        pro = [c for c in C.columns if c.startswith("Pro")][0]
+        return np.nanmedian(r["Class abundances sd"][pro] / C[pro])
+
+    assert abs(pro_sd({"Dvchla": 0.2}) - 0.2) < 0.04
+    assert pro_sd({"Tchla": 0.2}) < 1e-8
+    assert abs(pro_sd({"Dvchla": 0.2, "Tchla": 0.05}) - 0.2) < 0.04

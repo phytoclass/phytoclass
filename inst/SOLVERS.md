@@ -290,16 +290,18 @@ By default the abundance noise in the uncertainty draws has one variance for
 every weighted value, estimated from the residuals. With `pigment_sd`, each
 value is perturbed by its own measurement uncertainty, plus the part of the
 residual variance it does not explain (model error, such as ratios that vary
-between samples), and the measured Tchla that abundances are scaled to is
-perturbed too.
+between samples). The measured Tchla that abundances are scaled to, and the
+measured DV chl a that Prochlorococcus is set to, are perturbed by the same
+errors as in that draw's refit (fixed in 3.0.0.9010; before, DV chl a was not
+perturbed and Tchla was perturbed a second time, independently).
 
 Ten random datasets of 30 samples, half measured with 3% relative noise and half
 with 20% (`validation/pigment_sd.R`):
 
 | | Default: coverage / width | `pigment_sd`: coverage / width |
 | --- | --- | --- |
-| Samples with 3% noise | 58% / 4.9 | 52% / 3.5 |
-| Samples with 20% noise | 47% / 4.8 | 69% / 6.6 |
+| Samples with 3% noise | 58% / 4.9 | 51% / 3.5 |
+| Samples with 20% noise | 47% / 4.8 | 68% / 6.7 |
 
 (coverage of nominal 68% intervals for groups over 5% of Tchla; median width in
 points of Tchla.) The noisy samples are now calibrated and the intervals rank
@@ -321,6 +323,36 @@ Ranks sets of classes by approximate log marginal likelihood with a shared
 noise level. It reliably keeps classes that are present, but can keep an absent
 class and its probabilities are overconfident; treat it as evidence for keeping
 a class rather than proof that one is absent.
+
+## Clustering: which samples should share a ratio matrix (notes, 3.0.0.9010)
+Exploratory tests in `validation/clustering` (40 datasets of 120 samples; mean
+error in group shares, points of Tchla):
+
+| Scenario | No clusters | `Cluster()` | Clusterwise refit | True regimes |
+| --- | --- | --- | --- | --- |
+| Constant ratios | 2.9 | 3.1 | 3.1 | 2.9 |
+| Two regimes, independent of community | 3.8 | 4.1 | 3.7 | 3.3 |
+| Regimes follow community | 5.2 | 5.1 | 4.9 | 4.8 |
+| Gradient (split at the middle) | 3.2 | 3.2 | 3.3 | 3.2 |
+
+* `Cluster()` made 2 to 4 clusters even when every sample had the same ratios,
+  and was less accurate than no clustering in 78% of datasets. Its partitions
+  had lower log evidence than one cluster in 36 of 40 datasets: clustering on
+  pigment composition groups similar communities, not similar ratios.
+* Clusterwise refit (move each sample to the ratio matrix that fits it best)
+  fits noise: its partitions gained 33 log-evidence units on average when the
+  ratios were constant, so evidence cannot be used to accept them, and accuracy
+  barely changed.
+* Log ratios between pigments found only in one group (X19hex and the Chl
+  c2-MGDGs in haptophytes) do not depend on abundance. Where those pigments
+  were detected in every sample and their ratios shifted between regimes,
+  k-means on them recovered the regimes (90-97% of samples) in 4 of 6 datasets,
+  and a held-out test kept one cluster in 5 of 6 constant datasets. The one
+  false split raised the error from 1.9 to 2.8. In the general simulations,
+  where the Chl c2-MGDGs are often near the detection limit, they helped little.
+* Any clustering option should keep one cluster unless held-out samples, or
+  independent data, show the split helps; in-sample fit and in-sample evidence
+  both favour splits that fit noise.
 
 ## Prochlorococcus
 With DV chl a in the data, the DV-carrying class is set to the measured DV chl a

@@ -44,7 +44,6 @@ fit_pigments_prior(
   correlation = TRUE,
   prior_sd = NULL,
   noise_sd = NULL,
-  .chl_rel_sd = NULL,
   .transform = NULL
 )
 }
@@ -221,11 +220,11 @@ any misfit beyond them (model error, estimated from the residuals), instead
 of one residual variance for all values. \code{simulated_annealing()}
 builds it from \code{pigment_sd}.}
 
-\item{.chl_rel_sd}{Internal: relative uncertainty of Tchla per sample.}
-
-\item{.transform}{Internal: function(C, rows) applied to each draw's
-abundances before the intervals are summarised. Used by
-\code{simulated_annealing()} to scale abundances to Tchla; leave NULL.}
+\item{.transform}{Internal: function(C, rows, z) applied to each draw's
+abundances before the intervals are summarised, where \code{z} holds the
+standard normal measurement errors of that draw (samples by pigments, or
+NULL). Used by \code{simulated_annealing()} to scale abundances to the
+same perturbed Tchla and DV chl a used in the draw; leave NULL.}
 }
 \value{
 A list with \code{F matrix} (a matrix, or a list per cluster),

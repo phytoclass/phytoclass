@@ -1,3 +1,15 @@
+# phytoclass 3.0.0.9010 (development)
+
+* Fixed: with `pigment_sd`, the uncertainty of DV chl a did not reach
+  Prochlorococcus, and Tchla uncertainty did. The class carrying DV chl a was
+  reset to the measured DV chl a in every draw and then scaled, with every other
+  class, by an independently perturbed Tchla. Each draw now perturbs every
+  measurement once and uses the same errors in the refit and when scaling to
+  Tchla and DV chl a. On `Sp` (300 draws), the median relative sd of
+  Prochlorococcus is 20% with 20% DV chl a uncertainty (was 0%), 0% with 20%
+  Tchla uncertainty alone (was 20%), and 20% with 20% DV chl a and 5% Tchla
+  (was 5%). The same fix is in Python.
+
 # phytoclass 3.0.0.9009 (development)
 
 * `pigment_sd` (new) propagates known measurement uncertainty of the pigments
