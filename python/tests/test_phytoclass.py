@@ -496,3 +496,10 @@ def test_cluster_markers():
     t = z["test"]
     assert z["k"] == 2 and np.bincount(z["labels"])[1:].min() >= 25
     assert t["gain"].iloc[1] > 2 * t["gain_se"].iloc[1]
+
+
+def test_cluster_markers_one_feature():
+    S = pc.load_Sp()
+    S = pd.concat([S[[c for c in S.columns if c in pc.load_Fm().columns]]] * 3, ignore_index=True)
+    z = pc.cluster_markers(S, kmax=2, min_n=20, folds=3, verbose=False)
+    assert z["features"].shape[1] == 1 and z["k"] in (1, 2)

@@ -455,3 +455,7 @@ if (file.exists(tr)) {
   z2 <- suppressMessages(cluster_markers(S2, F2, kmax = 2, do_matrix_checks = FALSE))
   stopifnot(z2$k == 2L, min(table(z2$labels)) >= 25, z2$test$gain[2] > 2 * z2$test$gain_se[2])
 }
+# cluster_markers() with a single marker ratio (one feature) runs.
+S1 <- Sp[rep(1:20, 3), intersect(colnames(Sp), colnames(Fm))]
+z1 <- suppressMessages(cluster_markers(S1, kmax = 2, min_n = 20, folds = 3))
+stopifnot(ncol(z1$features) == 1L, z1$k %in% 1:2)

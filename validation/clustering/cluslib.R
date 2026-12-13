@@ -88,7 +88,7 @@ cv_features <- function(S, Fmat, X, kmax = 3, folds = 5, min_n = 25, block = NUL
       fit <- suppressMessages(suppressWarnings(phytoclass:::fit_pigments_prior(prep$S_norm[tr, , drop = FALSE], prep$Fmat, NULL,
                clusters = lab_tr, do_matrix_checks = FALSE, weights = w, anneal = FALSE, widen_bounds = FALSE)))
       Fl <- fit[["F matrix"]]; if (!is.list(Fl)) Fl <- list(Fl); labs <- unique(lab_tr)
-      centres <- t(sapply(labs, function(l) colMeans(Z[tr, , drop = FALSE][lab_tr == l, , drop = FALSE])))
+      centres <- do.call(rbind, lapply(labs, function(l) colMeans(Z[tr, , drop = FALSE][lab_tr == l, , drop = FALSE])))
       if (k == 1) a <- rep(1L, sum(te)) else {
         d2 <- sapply(seq_along(labs), function(i) rowSums(sweep(Z[te, , drop = FALSE], 2, centres[i, ])^2)); a <- max.col(-d2) }
       L <- sapply(Fl, function(F) { F <- as.matrix(F); C <- ev(F, collect = TRUE)$C

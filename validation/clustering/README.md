@@ -13,6 +13,7 @@ Not part of the package. Scripts and results behind the clustering notes in
   and a held-out test (`cv_features`).
 * `bench.R` (2 x ~70 min): `bench_results.csv`, 40 datasets, with and without
   the Chl c2-MGDG pigments.
+* `joined.R` (2 x ~25 min): `joined_results.csv`, pooled datasets with a different ratio matrix per sub-dataset.
 * `fav.R` (2 x ~15 min): `marker_results.csv`, a case favourable to marker
   ratios (haptophytes in every sample, MGDG pigments well above detection).
 

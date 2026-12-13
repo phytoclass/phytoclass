@@ -107,8 +107,8 @@ cluster_markers <- function(S, Fmat = NULL, kmax = 3L, min_n = 25L, folds = 5L, 
       if (!is.list(Fl)) Fl <- list(Fl)
       labs <- unique(lab)
       a <- if (k == 1L) rep(1L, sum(te)) else {
-        centres <- t(vapply(labs, function(l) colMeans(Z[tr, , drop = FALSE][lab == l, , drop = FALSE]),
-                            numeric(ncol(Z))))
+        centres <- do.call(rbind, lapply(labs, function(l)
+          colMeans(Z[tr, , drop = FALSE][lab == l, , drop = FALSE])))
         d2 <- vapply(seq_along(labs), function(i)
           rowSums(sweep(Z[te, , drop = FALSE], 2L, centres[i, ])^2), numeric(sum(te)))
         max.col(-matrix(d2, sum(te)), ties.method = "first")

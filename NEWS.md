@@ -1,3 +1,11 @@
+# phytoclass 3.0.0.9012 (development)
+
+* Fixed: `cluster_markers()` failed when only one marker ratio was available
+  (R only).
+* `inst/SOLVERS.md`: pooled datasets with different ratio matrices. There
+  `Cluster()` helps (mean error 5.7 to 5.1 points of Tchla; 3.3 if the
+  sub-datasets are known), most when communities differ between them.
+
 # phytoclass 3.0.0.9011 (development)
 
 * `cluster_markers()` (new, R and Python) clusters samples by the log ratios

@@ -354,6 +354,27 @@ error in group shares, points of Tchla):
   independent data, show the split helps; in-sample fit and in-sample evidence
   both favour splits that fit noise.
 
+Pooled datasets (`validation/clustering/joined.R`, 20 datasets of 120 samples):
+two or three sub-datasets, each with its own ratio matrix drawn independently
+within the published ranges, so ratios differ several-fold between them;
+communities drawn alike or differently in each.
+
+| Sub-datasets, communities | No clusters | `Cluster()` | `cluster_markers()` | Composition + held-out test | True sub-datasets |
+| --- | --- | --- | --- | --- | --- |
+| 2, different | 5.8 | 4.9 | 5.8 | 5.0 | 3.5 |
+| 3, different | 5.6 | 4.3 | 5.6 | 4.8 | 3.2 |
+| 2, alike | 5.3 | 4.9 | 5.3 | 5.2 | 3.1 |
+| 3, alike | 6.0 | 6.2 | 5.7 | 6.0 | 3.5 |
+
+When ratios differ this much, knowing the sub-datasets nearly halves the error,
+and `Cluster()` helps (better than no clustering in 14 of 20), most when the
+communities differ too, as they make the sub-datasets easy to tell apart
+(86% of samples correctly grouped, against 49% for three sub-datasets with
+alike communities). Testing its splits on held-out samples made it more
+cautious (better in 7, worse in 1) and lost part of the gain. Most of the
+remaining gap to the true sub-datasets comes from assigning samples to the
+wrong cluster.
+
 `cluster_markers()` implements the marker-ratio option this way: k-means on the
 marker log ratios, 5-fold cross-validation (blocks of samples kept together if
 `block` is given), held-out samples assigned to the nearest centre in
