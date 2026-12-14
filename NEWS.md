@@ -1,3 +1,9 @@
+# phytoclass 3.0.0.9014 (development)
+
+* Fixed (Python): `simulated_annealing()` failed when every ratio was fixed
+  (all min = max in `user_defined_min_max`), as the fit returned no `bounds`
+  table. It now returns an empty one. R was not affected.
+
 # phytoclass 3.0.0.9013 (development)
 
 * GPU solver (Python, and R's `method = "gpu"`): the exact NNLS now solves every

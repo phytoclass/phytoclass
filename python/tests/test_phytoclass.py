@@ -484,3 +484,17 @@ def test_dv_chla_uncertainty_reaches_prochlorococcus():
     assert abs(pro_sd({"Dvchla": 0.2}) - 0.2) < 0.04
     assert pro_sd({"Tchla": 0.2}) < 1e-8
     assert abs(pro_sd({"Dvchla": 0.2, "Tchla": 0.05}) - 0.2) < 0.04
+
+
+def test_all_ratios_fixed_through_bounds():
+    S = pc.load_Sp()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r1 = pc.simulated_annealing(S, plot=False, verbose=False, niter=5)
+        F1 = r1["F matrix"]
+        mm = pd.DataFrame([(c, p, F1.loc[c, p], F1.loc[c, p]) for c in F1.index for p in F1.columns
+                           if F1.loc[c, p] > 0], columns=["Class", "Pig_Abbrev", "min", "max"])
+        r2 = pc.simulated_annealing(S, user_defined_min_max=mm, plot=False, verbose=False, anneal=False,
+                                    test_absent="off")
+    assert np.allclose(r2["F matrix"].to_numpy(), F1.to_numpy())
+    assert len(r2["bounds"]) == 0

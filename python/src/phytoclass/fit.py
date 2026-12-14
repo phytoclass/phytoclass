@@ -443,6 +443,9 @@ def fit_pigments_prior(S, Fmat=None, user_defined_min_max=None, clusters=None,
             unc = assemble_draws(per)
             unc.update(level=level, method="fixed ratios", ndraws=ndraws, noise=noise_table(units))
             result["uncertainty"] = unc
+        result["bounds"] = pd.DataFrame(columns=["class", "pigment", "min", "max", "min_used", "max_used",
+                                                 "widened", "at_bound"])
+        result["precision"] = None
         return result
 
     dof_free = s.shape[1] - Fdf.shape[0]
