@@ -9,7 +9,6 @@ optimum is always among these candidates. The outer bounded search over the
 free ratios runs on the CPU with L-BFGS-B; only p x k reductions and the loss
 cross the device boundary.
 """
-import itertools
 
 import numpy as np
 from scipy.optimize import minimize
@@ -31,10 +30,13 @@ def _backend(device):
 
 class _Problem:
     def __init__(self, s, weights, dtype, device, chunk_size):
+        s = np.asarray(s, dtype=np.float64)
+        # Small problems run on the CPU: with few samples the GPU only adds latency.
+        if device != "cpu" and s.shape[0] < 20000:
+            device = "cpu"
         self.xp = _backend(device)
         self.dtype = np.dtype(dtype)
         self.w = np.asarray(weights, dtype=np.float64).reshape(-1)
-        s = np.asarray(s, dtype=np.float64)
         self.n, self.p = s.shape
         self.chunk = int(chunk_size)
         # Weighted observations, pigments x samples, resident on the device.
@@ -43,36 +45,39 @@ class _Problem:
         self.tol = 1e3 * np.finfo(self.dtype).eps
 
     def _supports(self, gram):
+        """Pseudo-inverses of the Gram matrix restricted to every non-empty set of
+        classes, zero-padded to k x k and stacked (2^k - 1, k, k). The pseudo-inverse
+        of the masked Gram matrix is the padded pseudo-inverse of its block."""
         k = gram.shape[0]
-        out = []
-        for r in range(1, k + 1):
-            for idx in itertools.combinations(range(k), r):
-                idx = list(idx)
-                block = np.linalg.pinv(gram[np.ix_(idx, idx)])
-                out.append((self.xp.asarray(idx), self.xp.asarray(block, dtype=self.dtype)))
-        return out
+        masks = ((np.arange(1, 2 ** k)[:, None] >> np.arange(k)[None, :]) & 1).astype(bool)
+        G = gram[None, :, :] * (masks[:, :, None] & masks[:, None, :])
+        return self.xp.asarray(np.linalg.pinv(G), dtype=self.dtype)
 
     def _nnls(self, b, supports):
-        """Exact NNLS for every column of b (k x m) with the shared Gram matrix."""
+        """Exact NNLS for every column of b (k x m) with the shared Gram matrix: the
+        least-squares solution on every support at once, then the feasible one with
+        the lowest objective. Few large kernels and no device syncs."""
         xp = self.xp
-        k, m = b.shape
-        best_x = xp.zeros((k, m), dtype=self.dtype)
-        best_f = xp.zeros(m, dtype=self.dtype)  # empty support: x = 0, f = 0
-        for idx, block in supports:
-            bs = b[idx]
-            xs = block @ bs
-            scale = xp.max(xp.abs(xs), axis=0) + np.finfo(self.dtype).tiny
-            feasible = xp.min(xs, axis=0) >= -self.tol * scale
+        P = supports
+        S, k, _ = P.shape
+        m = b.shape[1]
+        out = xp.empty((k, m), dtype=self.dtype)
+        step = max(256, int(2e8 // (S * k)))      # about 1.6 GB of candidates at a time
+        tiny = np.finfo(self.dtype).tiny
+        for a in range(0, m, step):
+            bb = b[:, a:a + step]
+            xs = xp.matmul(P, bb)                                     # (S, k, mm)
+            scale = xp.max(xp.abs(xs), axis=1) + tiny
+            feasible = xp.min(xs, axis=1) >= -self.tol * scale
             # 0.5 x'Gx - b'x equals -0.5 b'x at the least-squares point on a support.
-            f = -0.5 * xp.sum(bs * xs, axis=0)
-            better = feasible & (f < best_f)
-            if not bool(xp.any(better)):
-                continue
-            cand = xp.zeros((k, m), dtype=self.dtype)
-            cand[idx] = xs
-            best_x = xp.where(better[None, :], cand, best_x)
-            best_f = xp.where(better, f, best_f)
-        return xp.maximum(best_x, 0)
+            f = -0.5 * xp.sum(bb[None, :, :] * xs, axis=1)            # (S, mm)
+            f = xp.where(feasible, f, xp.inf)
+            j = xp.argmin(f, axis=0)
+            cols = xp.arange(bb.shape[1])
+            fbest = f[j, cols]
+            x = xs[j, :, cols].T                                      # (k, mm)
+            out[:, a:a + step] = xp.where((fbest < 0)[None, :], xp.maximum(x, 0), 0)
+        return out
 
     def evaluate(self, F, collect=False):
         """Loss, dLoss/dF and optionally C for a ratio matrix F (k x p)."""

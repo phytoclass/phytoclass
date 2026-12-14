@@ -1,3 +1,13 @@
+# phytoclass 3.0.0.9013 (development)
+
+* GPU solver (Python, and R's `method = "gpu"`): the exact NNLS now solves every
+  support of the classes at once in a few large batched kernels, instead of
+  looping over the 2^k - 1 supports with a device sync for each. Problems with
+  fewer than 20,000 samples (such as the subsamples the prior is tuned on) run on
+  the CPU even with `method = "gpu"`, where the GPU only added latency. Results
+  are unchanged (largest difference from SciPy NNLS 1e-12). The CPU path keeps
+  the loop over supports, which is faster in NumPy.
+
 # phytoclass 3.0.0.9012 (development)
 
 * `inst/SOLVERS.md` and `validation/clustering`: tests of which samples should

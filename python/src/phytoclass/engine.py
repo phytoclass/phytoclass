@@ -9,6 +9,7 @@ the least-squares solution on each class support is computed for all samples
 with one matrix product, and the feasible support with the lowest objective is
 kept. The global NNLS optimum is always among these candidates.
 """
+
 import itertools
 
 import numpy as np
@@ -16,6 +17,10 @@ from scipy.optimize import nnls as _nnls
 
 MAX_ENUM_CLASSES = 14
 _SAMPLEWISE_LIMIT = 2000
+# Problems smaller than this run on the CPU even with method="gpu": with few
+# samples the GPU only adds latency (the prior is tuned on small subsamples
+# many hundreds of times per cluster).
+GPU_MIN_SAMPLES = 20000
 
 
 def get_backend(device):
@@ -46,10 +51,12 @@ class Problem:
     """
 
     def __init__(self, s, weights, dtype="float64", device="cpu", chunk_size=4096):
+        s = np.asarray(s, dtype=np.float64)
+        if device == "cuda" and s.shape[0] < GPU_MIN_SAMPLES:
+            device = "cpu"
         self.xp = get_backend(device)
         self.dtype = np.dtype(dtype)
         self.w = np.asarray(weights, dtype=np.float64).reshape(-1)
-        s = np.asarray(s, dtype=np.float64)
         self.n, self.p = s.shape
         self.chunk = int(chunk_size)
         y = np.ascontiguousarray((s * self.w).T)  # pigments x samples
@@ -58,7 +65,15 @@ class Problem:
         self.tol = 1e3 * np.finfo(self.dtype).eps
 
     # -- inner solves --------------------------------------------------------
+    # On a GPU every support is solved at once (few large kernels, no syncs); with
+    # NumPy the loop over supports is faster, as it skips the padded work.
     def _supports(self, gram):
+        return self._supports_loop(gram) if self.xp is np else self._supports_batched(gram)
+
+    def _enumerated(self, b, supports):
+        return self._enumerated_loop(b, supports) if self.xp is np else self._enumerated_batched(b, supports)
+
+    def _supports_loop(self, gram):
         k = gram.shape[0]
         out = []
         for r in range(1, k + 1):
@@ -68,7 +83,7 @@ class Problem:
                 out.append((self.xp.asarray(idx), self.xp.asarray(block, dtype=self.dtype)))
         return out
 
-    def _enumerated(self, b, supports):
+    def _enumerated_loop(self, b, supports):
         xp = self.xp
         k, m = b.shape
         best_x = xp.zeros((k, m), dtype=self.dtype)
@@ -87,6 +102,41 @@ class Problem:
             best_x = xp.where(better[None, :], cand, best_x)
             best_f = xp.where(better, f, best_f)
         return xp.maximum(best_x, 0)
+
+    def _supports_batched(self, gram):
+        """Pseudo-inverses of the Gram matrix restricted to every non-empty set of
+        classes, zero-padded to k x k and stacked (2^k - 1, k, k). The pseudo-inverse
+        of the masked Gram matrix is the padded pseudo-inverse of its block."""
+        k = gram.shape[0]
+        masks = ((np.arange(1, 2 ** k)[:, None] >> np.arange(k)[None, :]) & 1).astype(bool)
+        G = gram[None, :, :] * (masks[:, :, None] & masks[:, None, :])
+        return self.xp.asarray(np.linalg.pinv(G), dtype=self.dtype)
+
+    def _enumerated_batched(self, b, supports):
+        """Exact NNLS for every column of b (k x m) with the shared Gram matrix: the
+        least-squares solution on every support at once, then the feasible one with
+        the lowest objective. Few large kernels and no device syncs."""
+        xp = self.xp
+        P = supports
+        S, k, _ = P.shape
+        m = b.shape[1]
+        out = xp.empty((k, m), dtype=self.dtype)
+        step = max(256, int(2e8 // (S * k)))      # about 1.6 GB of candidates at a time
+        tiny = np.finfo(self.dtype).tiny
+        for a in range(0, m, step):
+            bb = b[:, a:a + step]
+            xs = xp.matmul(P, bb)                                     # (S, k, mm)
+            scale = xp.max(xp.abs(xs), axis=1) + tiny
+            feasible = xp.min(xs, axis=1) >= -self.tol * scale
+            # 0.5 x'Gx - b'x equals -0.5 b'x at the least-squares point on a support.
+            f = -0.5 * xp.sum(bb[None, :, :] * xs, axis=1)            # (S, mm)
+            f = xp.where(feasible, f, xp.inf)
+            j = xp.argmin(f, axis=0)
+            cols = xp.arange(bb.shape[1])
+            fbest = f[j, cols]
+            x = xs[j, :, cols].T                                      # (k, mm)
+            out[:, a:a + step] = xp.where((fbest < 0)[None, :], xp.maximum(x, 0), 0)
+        return out
 
     def _samplewise(self, design, y):
         out = np.empty((design.shape[1], y.shape[1]))
